@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { window, workspace, commands, Uri, createMockSecretStorage } from '../__mocks__/vscode';
 import { LynxPromptApi } from '../../src/api';
 import { cloudContentProvider, diffBlueprint, forgetCloudContent } from '../../src/commands/diff';
+import { LocalFileTreeItem } from '../../src/views/localFilesTree';
 import type { LinkMapping } from '../../src/types';
 
 // Mock fetch
@@ -502,5 +503,25 @@ describe('diffBlueprint', () => {
       expect.anything(),
       expect.stringContaining('Local')
     );
+  });
+
+  it('does not use a link to a blueprint of another server', async () => {
+    await api.setToken('token');
+    linkMappings.set('/workspace/AGENTS.md', {
+      localPath: '/workspace/AGENTS.md',
+      blueprintId: 'bp-1',
+      lastChecksum: 'abc',
+      server: 'https://lp.example.com',
+    });
+    mockFetch.mockReset().mockResolvedValue({ ok: true, status: 200, json: async () => ({ blueprints: [], has_more: false }) });
+    const configFile = { absolutePath: '/workspace/AGENTS.md', relativePath: 'AGENTS.md', type: 'AGENTS_MD', linkedBlueprintId: 'bp-1', status: 'synced' as const };
+
+    await diffBlueprint(api, linkMappings, Uri.file('/workspace/AGENTS.md') as any);
+    await diffBlueprint(api, linkMappings, new LocalFileTreeItem(configFile));
+
+    for (const [url] of mockFetch.mock.calls) {
+      expect(url).toContain('/api/v1/blueprints?');
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 });

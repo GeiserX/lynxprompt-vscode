@@ -19,12 +19,14 @@ export async function signOut(api: LynxPromptApi): Promise<void> {
     return;
   }
 
+  // Both steps are for the same server, even if the setting changes in between
+  const server = api.server;
   await api.revokeToken();
-  await api.clearToken();
+  await api.clearToken(server);
   await vscode.commands.executeCommand(
     "setContext",
     "lynxprompt.authenticated",
-    false
+    api.isAuthenticated
   );
 
   vscode.window.showInformationMessage("Signed out of LynxPrompt.");

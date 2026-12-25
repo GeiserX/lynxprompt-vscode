@@ -4,6 +4,7 @@ import { LynxPromptApi } from "../api";
 import { BlueprintTreeItem } from "../views/blueprintTree";
 import { LinkMapping } from "../types";
 import { blueprintTypeToPath, resolveInside } from "../utils/fileMapping";
+import { isLinkTo } from "../utils/links";
 import { computeFileChecksum } from "../utils/configDetector";
 import { canRunCommands, isReservedPath, realDestination } from "../utils/pullTarget";
 import { cloudDocument } from "./diff";
@@ -18,6 +19,7 @@ export async function pullBlueprint(
     return;
   }
 
+  const server = api.server;
   let blueprintId: string;
   // The local file this blueprint is linked to: the pull compares the cloud
   // version with it, so a cloud change is never hidden behind the old file
@@ -27,7 +29,7 @@ export async function pullBlueprint(
     blueprintId = item.blueprint.id;
 
     // Check if this blueprint is already linked to a local file
-    const existingPath = findLocalPathForBlueprint(linkMappings, blueprintId);
+    const existingPath = findLocalPathForBlueprint(linkMappings, blueprintId, server);
     if (existingPath) {
       try {
         await vscode.workspace.fs.stat(vscode.Uri.file(existingPath));
@@ -73,7 +75,10 @@ export async function pullBlueprint(
       location: vscode.ProgressLocation.Notification,
       title: "Fetching blueprint...",
     },
-    async () => api.getBlueprint(blueprintId)
+    async () => {
+      api.requireServer(server);
+      return api.getBlueprint(blueprintId);
+    }
   );
 
   // Determine workspace folder
@@ -128,8 +133,8 @@ export async function pullBlueprint(
     return;
   }
   if (
-    isReservedPath(path.basename(root), relativePath) ||
-    isReservedPath(path.basename(realRoot), realRelativePath)
+    isReservedPath(root, relativePath) ||
+    isReservedPath(realRoot, realRelativePath)
   ) {
     vscode.window.showErrorMessage(
       `Blueprint "${blueprint.name}" is for ${JSON.stringify(relativePath)}, a path LynxPrompt never writes; nothing was written.`
@@ -154,7 +159,7 @@ export async function pullBlueprint(
     if (existingText === blueprint.content) {
       // Already up to date — update mapping with local checksum and open
       const localChecksum = await computeFileChecksum(targetUri);
-      updateLinkMapping(linkMappings, absolutePath, blueprint.id, localChecksum, blueprint.content_checksum);
+      updateLinkMapping(linkMappings, absolutePath, blueprint.id, localChecksum, blueprint.content_checksum, server);
       const doc = await vscode.workspace.openTextDocument(targetUri);
       await vscode.window.showTextDocument(doc);
       vscode.window.showInformationMessage(
@@ -212,9 +217,19 @@ export async function pullBlueprint(
     }
   }
 
-  // Ensure parent directory exists
-  const parentDir = path.dirname(absolutePath);
-  await vscode.workspace.fs.createDirectory(vscode.Uri.file(parentDir));
+  // The answers above were for this destination, so it must still be the same
+  const isUnmoved = async () => (await realDestination(absolutePath)) === realPath;
+  let approved = await isUnmoved();
+  if (approved) {
+    await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(absolutePath)));
+    approved = await isUnmoved();
+  }
+  if (!approved) {
+    vscode.window.showErrorMessage(
+      `${relativePath} now leads to another place; nothing was written. Please pull again.`
+    );
+    return;
+  }
 
   // Write file
   const content = Buffer.from(blueprint.content, "utf-8");
@@ -222,7 +237,7 @@ export async function pullBlueprint(
 
   // Update link mapping with local checksum (matches what configDetector computes)
   const localChecksum = await computeFileChecksum(targetUri);
-  updateLinkMapping(linkMappings, absolutePath, blueprint.id, localChecksum, blueprint.content_checksum);
+  updateLinkMapping(linkMappings, absolutePath, blueprint.id, localChecksum, blueprint.content_checksum, server);
 
   // Open the pulled file
   const doc = await vscode.workspace.openTextDocument(targetUri);
@@ -259,10 +274,11 @@ async function clineRulesPath(root: string, file: string): Promise<string> {
 
 function findLocalPathForBlueprint(
   linkMappings: Map<string, LinkMapping>,
-  blueprintId: string
+  blueprintId: string,
+  server: string | undefined
 ): string | undefined {
   for (const [localPath, mapping] of linkMappings) {
-    if (mapping.blueprintId === blueprintId) {
+    if (mapping.blueprintId === blueprintId && isLinkTo(server, mapping)) {
       return localPath;
     }
   }
@@ -274,12 +290,14 @@ function updateLinkMapping(
   localPath: string,
   blueprintId: string,
   checksum: string,
-  remoteChecksum: string
+  remoteChecksum: string,
+  server: string | undefined
 ): void {
   linkMappings.set(localPath, {
     localPath,
     blueprintId,
     lastChecksum: checksum,
     remoteChecksum,
+    server,
   });
 }

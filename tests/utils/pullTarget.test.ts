@@ -49,7 +49,7 @@ describe('isReservedPath', () => {
     'docs/AGENTS\u202E.md',
     'docs/AGENTS\n.md',
   ])('covers %j', (file) => {
-    expect(isReservedPath('repo', file)).toBe(true);
+    expect(isReservedPath('/home/me/repo', file)).toBe(true);
   });
 
   it.each([
@@ -60,12 +60,18 @@ describe('isReservedPath', () => {
     '.gitignore',
     'docs/git/workflows/x.md',
   ])('leaves %s', (file) => {
-    expect(isReservedPath('repo', file)).toBe(false);
+    expect(isReservedPath('/home/me/repo', file)).toBe(false);
   });
 
-  it('counts the name of the workspace folder', () => {
-    expect(isReservedPath('.github', 'workflows/ci.yml')).toBe(true);
-    expect(isReservedPath('.git', 'config')).toBe(true);
+  it.each([
+    ['/repo/.github', 'workflows/ci.yml'],
+    ['/repo/.github/workflows', 'x.md'],
+    ['/repo/.git', 'config'],
+    ['/repo/.git/hooks', 'x.md'],
+    ['C:\\repo\\.git\\hooks', 'x.md'],
+    ['C:\\repo\\.github\\workflows', 'x.md'],
+  ])('counts the whole path of the workspace folder: %s', (folder, file) => {
+    expect(isReservedPath(folder, file)).toBe(true);
   });
 });
 

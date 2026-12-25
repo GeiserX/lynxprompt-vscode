@@ -58,7 +58,7 @@ export async function performDeviceAuth(api: LynxPromptApi): Promise<boolean> {
 
           if (pollResponse.status === "completed" && pollResponse.token) {
             await api.setToken(pollResponse.token, server);
-            return api.isAuthenticated;
+            return api.token === pollResponse.token;
           }
 
           if (pollResponse.status === "expired") {
@@ -106,9 +106,15 @@ function checkedAuthUrl(raw: string, server: string): string {
   } catch {
     // Reported below
   }
-  if (!url || !/^https?:$/.test(url.protocol) || url.origin !== server) {
+  if (
+    !url ||
+    !/^https?:$/.test(url.protocol) ||
+    url.origin !== server ||
+    url.username ||
+    url.password
+  ) {
     throw new Error(
-      `${server} sent a sign-in page on another address (${url?.origin ?? "not a URL"}). If that is your server's address, set lynxprompt.apiUrl to it.`
+      `${server} sent a sign-in address that is not a plain page of that server (${url?.origin ?? "not a URL"}). If your server uses another address, set lynxprompt.apiUrl to it.`
     );
   }
   return url.href;

@@ -218,6 +218,8 @@ describe('performDeviceAuth', () => {
     'https://elsewhere.example.com/auth/signin?cli_session=1',
     'https://lynxprompt.com.example.com/auth',
     'https://lynxprompt.com@example.com/auth',
+    'https://name@lynxprompt.com/auth',
+    'https://:word@lynxprompt.com/auth',
     'http://lynxprompt.com/auth',
     'https://lynxprompt.com:8443/auth',
     'blob:https://lynxprompt.com/auth',
@@ -238,7 +240,7 @@ describe('performDeviceAuth', () => {
     expect(env.openExternal).not.toHaveBeenCalled();
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(window.showErrorMessage).toHaveBeenCalledWith(
-      expect.stringContaining('sign-in page on another address')
+      expect.stringContaining('not a plain page of that server')
     );
   });
 

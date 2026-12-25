@@ -746,6 +746,50 @@ describe('pullBlueprint', () => {
     });
   });
 
+  describe('the server of a blueprint', () => {
+    const link = (server?: string) => ({
+      localPath: '/workspace/docs/AGENTS.md',
+      blueprintId: 'bp-1',
+      lastChecksum: 'abc',
+      server,
+    });
+    const answer = { ok: true, status: 200, json: async () => ({ blueprint: { id: 'bp-1', name: 'Test', type: 'AGENTS_MD', content: '# Cloud', repository_path: null } }) };
+
+    it('follows a link to the same server, and one that names none', async () => {
+      await api.setToken('token');
+      for (const server of ['https://lynxprompt.com', undefined]) {
+        linkMappings.set('/workspace/docs/AGENTS.md', link(server));
+        mockFetch.mockResolvedValueOnce(answer);
+        workspace.fs.readFile.mockResolvedValueOnce(Buffer.from('# Cloud'));
+        await pullBlueprint(api, linkMappings, linkedTreeItem());
+        expect(linkMappings.get('/workspace/docs/AGENTS.md')?.server).toBe('https://lynxprompt.com');
+      }
+    });
+
+    it('does not follow a link to another server', async () => {
+      await api.setToken('token');
+      linkMappings.set('/workspace/docs/AGENTS.md', link('https://lp.example.com'));
+      mockFetch.mockResolvedValueOnce(answer);
+      workspace.fs.stat.mockRejectedValueOnce(new Error('not found'));
+      await pullBlueprint(api, linkMappings, linkedTreeItem());
+      expect(workspace.fs.writeFile.mock.calls[0][0].fsPath).toBe('/workspace/AGENTS.md');
+      expect(linkMappings.get('/workspace/docs/AGENTS.md')?.server).toBe('https://lp.example.com');
+    });
+
+    it('stops when the server changes while the list is open', async () => {
+      await api.setToken('own-token', 'https://lp.example.com');
+      await api.setToken('token');
+      mockFetch.mockReset().mockResolvedValue({ ok: true, status: 200, json: async () => ({ blueprints: [{ id: 'bp-1', name: 'Test', type: 'AGENTS_MD', visibility: 'PRIVATE' }], has_more: false }) });
+      window.showQuickPick.mockImplementationOnce(async () => {
+        workspace.getConfiguration.mockReturnValue({ get: vi.fn().mockReturnValue('https://lp.example.com'), update: vi.fn(), has: vi.fn(), inspect: vi.fn() });
+        await api.loadToken();
+        return { label: 'Test', blueprintId: 'bp-1' };
+      });
+      await expect(pullBlueprint(api, linkMappings)).rejects.toThrow('changed during this command');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('symbolic links in the workspace', () => {
     let base: string;
     let root: string;
@@ -779,6 +823,42 @@ describe('pullBlueprint', () => {
       await pullOne({ repository_path: 'CLAUDE.md' });
       expect(workspace.fs.writeFile).not.toHaveBeenCalled();
       expect(window.showErrorMessage).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['.git/hooks', '.github/workflows'])('never writes in a window opened on %s', async (folder) => {
+      fs.mkdirSync(path.join(root, folder), { recursive: true });
+      workspace.workspaceFolders = [{ uri: Uri.file(path.join(root, folder)), name: 'x', index: 0 }];
+      await pullOne({ repository_path: 'x.md' });
+      expect(workspace.fs.writeFile).not.toHaveBeenCalled();
+      expect(window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('never writes'));
+    });
+
+    it('never writes in a window opened on a link to .git/hooks', async () => {
+      fs.symlinkSync(path.join(root, '.git', 'hooks'), path.join(base, 'plain'));
+      workspace.workspaceFolders = [{ uri: Uri.file(path.join(base, 'plain')), name: 'x', index: 0 }];
+      await pullOne({ repository_path: 'x.md' });
+      expect(workspace.fs.writeFile).not.toHaveBeenCalled();
+    });
+
+    it('does not write when the path leads elsewhere after the prompt', async () => {
+      window.showWarningMessage.mockImplementationOnce(async () => {
+        fs.symlinkSync(path.join(base, 'outside'), path.join(root, '.vscode'));
+        return 'Write File';
+      });
+      await pullOne({ repository_path: '.vscode/mcp.json', content: '{}' });
+      expect(window.showWarningMessage).toHaveBeenCalledTimes(1);
+      expect(workspace.fs.writeFile).not.toHaveBeenCalled();
+      expect(workspace.fs.createDirectory).not.toHaveBeenCalled();
+      expect(window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('leads to another place'));
+    });
+
+    it('checks the destination again after it makes the folder', async () => {
+      workspace.fs.createDirectory.mockImplementationOnce(async () => {
+        fs.symlinkSync(path.join(base, 'outside'), path.join(root, 'docs'));
+      });
+      await pullOne({ repository_path: 'docs/AGENTS.md' });
+      expect(workspace.fs.createDirectory).toHaveBeenCalledTimes(1);
+      expect(workspace.fs.writeFile).not.toHaveBeenCalled();
     });
 
     it('does not write into .git through a link', async () => {

@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { window, workspace, commands, Uri, createMockSecretStorage, resetAllMocks } from '../__mocks__/vscode';
 import { LynxPromptApi } from '../../src/api';
 import { pushConfig } from '../../src/commands/push';
@@ -121,6 +124,7 @@ describe('pushConfig', () => {
     const filePath = '/workspace/AGENTS.md';
     linkMappings.set(filePath, {
       localPath: filePath,
+      server: 'https://lynxprompt.com',
       blueprintId: 'bp-1',
       lastChecksum: 'old-checksum',
     });
@@ -276,6 +280,7 @@ describe('pushConfig', () => {
       await api.setToken('token');
       linkMappings.set(filePath, {
         localPath: filePath,
+        server: 'https://lynxprompt.com',
         blueprintId: 'bp-1',
         lastChecksum: 'local-1',
         remoteChecksum: 'remote-1',
@@ -340,6 +345,7 @@ describe('pushConfig', () => {
     const filePath = '/workspace/AGENTS.md';
     linkMappings.set(filePath, {
       localPath: filePath,
+      server: 'https://lynxprompt.com',
       blueprintId: 'bp-1',
       lastChecksum: 'old',
     });
@@ -410,6 +416,7 @@ describe('pushConfig', () => {
     const filePath = '/workspace/AGENTS.md';
     linkMappings.set(filePath, {
       localPath: filePath,
+      server: 'https://lynxprompt.com',
       blueprintId: 'bp-1',
       lastChecksum: 'old',
     });
@@ -455,6 +462,7 @@ describe('pushConfig', () => {
     const filePath = '/workspace/AGENTS.md';
     linkMappings.set(filePath, {
       localPath: filePath,
+      server: 'https://lynxprompt.com',
       blueprintId: 'bp-1',
       lastChecksum: 'old',
     });
@@ -599,5 +607,139 @@ describe('pushConfig', () => {
     expect(validateInput!('')).toBe('Name is required');
     expect(validateInput!('   ')).toBe('Name is required');
     expect(validateInput!('Valid Name')).toBeNull();
+  });
+
+  const setUrl = (url: string) =>
+    workspace.getConfiguration.mockReturnValue({
+      get: vi.fn().mockReturnValue(url),
+      update: vi.fn(),
+      has: vi.fn(),
+      inspect: vi.fn(),
+    });
+
+  describe('symbolic links', () => {
+    let base: string;
+
+    beforeEach(async () => {
+      base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lynxprompt-push-')));
+      fs.mkdirSync(path.join(base, 'repo'));
+      fs.writeFileSync(path.join(base, 'dotfile.md'), '# Mine');
+      fs.symlinkSync(path.join(base, 'dotfile.md'), path.join(base, 'repo', 'AGENTS.md'));
+      fs.writeFileSync(path.join(base, 'repo', 'rules.md'), '# Rules');
+      fs.symlinkSync('rules.md', path.join(base, 'repo', 'CLAUDE.md'));
+      workspace.getWorkspaceFolder.mockReturnValue({ uri: Uri.file(path.join(base, 'repo')), name: 'repo', index: 0 });
+      workspace.fs.readFile.mockResolvedValue(Buffer.from('# Mine'));
+      await api.setToken('token');
+    });
+    afterEach(() => {
+      fs.rmSync(base, { recursive: true, force: true });
+      workspace.getWorkspaceFolder.mockReset().mockImplementation(() => ({ uri: Uri.file('/workspace'), name: 'workspace', index: 0 }));
+    });
+
+    it('asks before it reads a file outside the workspace folder, and names it', async () => {
+      await pushConfig(api, linkMappings, Uri.file(path.join(base, 'repo', 'AGENTS.md')) as any);
+
+      expect(window.showWarningMessage).toHaveBeenCalledWith(
+        `Push ${path.join(base, 'dotfile.md')}?`,
+        expect.objectContaining({ modal: true }),
+        'Push File'
+      );
+      expect(workspace.fs.readFile).not.toHaveBeenCalled();
+      expect(window.showInputBox).not.toHaveBeenCalled();
+    });
+
+    it('goes on after a yes', async () => {
+      window.showWarningMessage.mockResolvedValueOnce('Push File');
+      await pushConfig(api, linkMappings, Uri.file(path.join(base, 'repo', 'AGENTS.md')) as any);
+      expect(workspace.fs.readFile).toHaveBeenCalled();
+      expect(window.showInputBox).toHaveBeenCalled();
+    });
+
+    it('does not read a file that changed place while a prompt was open', async () => {
+      const file = path.join(base, 'repo', 'notes.md');
+      fs.writeFileSync(file, '# Notes');
+      window.showQuickPick.mockImplementationOnce(async () => {
+        fs.rmSync(file);
+        fs.symlinkSync(path.join(base, 'dotfile.md'), file);
+        return { type: 'CUSTOM' };
+      });
+      await pushConfig(api, linkMappings, Uri.file(file) as any);
+      expect(workspace.fs.readFile).not.toHaveBeenCalled();
+      expect(window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('leads to another file'));
+    });
+
+    it('does not ask for a link inside the folder, or a file in no folder', async () => {
+      await pushConfig(api, linkMappings, Uri.file(path.join(base, 'repo', 'CLAUDE.md')) as any);
+      workspace.getWorkspaceFolder.mockReturnValue(undefined as any);
+      await pushConfig(api, linkMappings, Uri.file(path.join(base, 'dotfile.md')) as any);
+      expect(window.showWarningMessage).not.toHaveBeenCalled();
+      expect(window.showInputBox).toHaveBeenCalled();
+    });
+  });
+
+  describe('the server of a linked blueprint', () => {
+    const uri = Uri.file('/workspace/AGENTS.md') as any;
+    const link = { localPath: '/workspace/AGENTS.md', blueprintId: 'bp-1', lastChecksum: 'abc' };
+
+    beforeEach(async () => {
+      workspace.fs.readFile.mockResolvedValue(Buffer.from('# Mine'));
+      await secrets.store('lynxprompt.token:https://lp.example.com', 'own-token');
+      await api.setToken('token');
+    });
+
+    it('does not offer to update a blueprint of another server', async () => {
+      linkMappings.set(uri.fsPath, { ...link, server: 'https://lp.example.com' });
+      await pushConfig(api, linkMappings, uri);
+      expect(window.showQuickPick).not.toHaveBeenCalled();
+      expect(window.showInputBox).toHaveBeenCalled();
+    });
+
+    it('stops when the server changes before the update or its retry', async () => {
+      linkMappings.set(uri.fsPath, { ...link, server: 'https://lynxprompt.com' });
+      window.showQuickPick.mockResolvedValue({ action: 'update' });
+      mockFetch.mockResolvedValue({ ok: false, status: 409, statusText: 'Conflict', json: async () => ({ error: 'changed' }) });
+      window.showWarningMessage.mockImplementationOnce(async () => {
+        setUrl('https://lp.example.com');
+        await api.loadToken();
+        return 'Overwrite';
+      });
+      await expect(pushConfig(api, linkMappings, uri)).rejects.toThrow('changed during this command');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops when the server changes before the create', async () => {
+      window.showInputBox.mockResolvedValue('Name');
+      window.showQuickPick.mockImplementationOnce(async () => {
+        setUrl('https://lp.example.com');
+        await api.loadToken();
+        return { value: 'PRIVATE' };
+      });
+      await expect(pushConfig(api, linkMappings, uri)).rejects.toThrow('changed during this command');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('asks once which server a link from an earlier version is for', async () => {
+      linkMappings.set(uri.fsPath, link);
+      window.showWarningMessage.mockResolvedValueOnce('Yes');
+      window.showQuickPick.mockResolvedValue({ action: 'update' });
+      mockFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ blueprint: { id: 'bp-1', content_checksum: 'x' } }) });
+      await pushConfig(api, linkMappings, uri);
+      await pushConfig(api, linkMappings, uri);
+      expect(window.showWarningMessage).toHaveBeenCalledTimes(1);
+      expect(window.showWarningMessage.mock.calls[0][0]).toContain('https://lynxprompt.com');
+      expect(linkMappings.get(uri.fsPath)?.server).toBe('https://lynxprompt.com');
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([undefined, 'No'])('sends nothing through that link after the answer %s', async (answer) => {
+      linkMappings.set(uri.fsPath, link);
+      window.showWarningMessage.mockResolvedValueOnce(answer);
+      await pushConfig(api, linkMappings, uri);
+      expect(window.showWarningMessage).toHaveBeenCalledTimes(1);
+      expect(window.showQuickPick).not.toHaveBeenCalled();
+      expect(window.showInputBox).toHaveBeenCalledTimes(answer ? 1 : 0);
+      expect(linkMappings.get(uri.fsPath)).toEqual(link);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
   });
 });

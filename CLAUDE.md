@@ -37,6 +37,7 @@ Press F5 in VS Code to launch the Extension Development Host.
 - `src/utils/configDetector.ts` — glob-based detection of AI config files in workspace
 - `src/utils/baseUrl.ts` — the configured server URL, normalized and checked
 - `src/utils/pullTarget.ts` — where a pull may write, and which files need a confirmation
+- `src/utils/links.ts` — whether a file's link is to a blueprint of a given server
 - `src/utils/fileMapping.ts` — maps blueprint types to file paths (AGENTS_MD -> AGENTS.md)
 - `src/utils/platformTable.ts` — generated from LynxPrompt's shared platform table (`packages/shared/src/platforms.ts`); regenerate with `bun scripts/sync-platform-table.ts <LynxPrompt checkout> <commit>`, never edit by hand
 - `src/views/blueprintTree.ts` — TreeDataProvider for "My Blueprints" sidebar

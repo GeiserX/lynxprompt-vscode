@@ -40,17 +40,17 @@ async function isLink(file: string): Promise<boolean> {
 /**
  * Paths a pull never writes: anything of git's own (.git at any depth),
  * GitHub workflow files, and names with invisible characters, which a prompt
- * cannot show. `folderName` is the workspace folder's own name, so a window
- * opened on .github itself follows the same rule.
+ * cannot show. `folder` is the full path of the workspace folder, so a window
+ * opened anywhere inside .git or .github/workflows follows the same rule.
  */
-export function isReservedPath(folderName: string, relativePath: string): boolean {
+export function isReservedPath(folder: string, relativePath: string): boolean {
   if (/[\p{Cc}\p{Cf}]/u.test(relativePath)) {
     return true;
   }
   // Windows ignores a ":stream" suffix and trailing dots and spaces
-  const segments = [folderName, ...relativePath.split(/[\\/]/)].map((s) =>
-    s.toLowerCase().replace(/:.*$/, "").replace(/[. ]+$/, "")
-  );
+  const segments = `${folder}/${relativePath}`
+    .split(/[\\/]/)
+    .map((s) => s.toLowerCase().replace(/:.*$/, "").replace(/[. ]+$/, ""));
   return segments.some(
     (s, i) => s === ".git" || (s === ".github" && segments[i + 1] === "workflows")
   );

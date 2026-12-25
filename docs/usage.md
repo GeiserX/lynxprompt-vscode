@@ -33,6 +33,8 @@ A pull writes only inside the workspace folder, also when a path goes through a 
 
 Right-click a supported file or use the command palette to upload local configs as blueprints.
 
+When the file is a symbolic link to one outside the workspace folder, the extension names that file and pushes it only after you confirm.
+
 ### Diff Local vs Cloud
 
 Open the built-in VS Code diff editor to compare a local file with its linked cloud blueprint before deciding what to keep.

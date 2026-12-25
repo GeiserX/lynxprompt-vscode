@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createMockSecretStorage, workspace, commands, window, Uri } from './__mocks__/vscode';
+import { createMockSecretStorage, workspace, commands, window } from './__mocks__/vscode';
 import * as crypto from 'crypto';
 import { LynxPromptApi, ApiRequestError, createPkcePair } from '../src/api';
 
@@ -261,6 +261,15 @@ describe('LynxPromptApi', () => {
       expect(await api.loadToken()).toBe('official-token');
     });
 
+    it('keeps the current login when a token of another server arrives', async () => {
+      await api.setToken('official-token');
+      await api.setToken('own-token', 'https://lp.example.com');
+
+      expect(api.token).toBe('official-token');
+      setUrl('https://lp.example.com');
+      expect(await api.loadToken()).toBe('own-token');
+    });
+
     it('is signed out while the setting is not usable', async () => {
       await api.setToken('official-token');
       setUrl('http://lp.example.com');
@@ -284,74 +293,50 @@ describe('LynxPromptApi', () => {
       expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token:https://lynxprompt.com');
     });
 
-    it.each([
-      ['no saved URL', undefined],
-      ['the official URL', 'https://lynxprompt.com'],
-      ['the earlier official URL', 'https://lynxprompt.geiser.cloud'],
-    ])('keeps a user of the official server signed in after the update: %s', async (_name, url) => {
-      setUrl(url);
+    it.each([undefined, 'https://lynxprompt.geiser.cloud', 'https://lp.example.com'])(
+      'deletes the token of an earlier version unused and asks for one new sign-in: %s',
+      async (url) => {
+        setUrl(url);
+        await secrets.store('lynxprompt.token', 'old-token');
+        window.showWarningMessage.mockResolvedValueOnce('Sign In');
+
+        expect(await api.loadToken()).toBeUndefined();
+        expect(await secrets.get('lynxprompt.token')).toBeUndefined();
+        expect(secrets.store).toHaveBeenCalledTimes(1);
+        await expect(api.getUser()).rejects.toThrow('Not authenticated');
+        await api.revokeToken();
+        expect(mockFetch).not.toHaveBeenCalled();
+        expect(commands.executeCommand).toHaveBeenCalledWith('lynxprompt.signIn');
+
+        await api.loadToken();
+        expect(window.showWarningMessage).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('does not ask when this server already has its own sign-in', async () => {
+      await api.setToken('new-token');
       await secrets.store('lynxprompt.token', 'old-token');
 
-      expect(await api.loadToken()).toBe('old-token');
-      expect(await secrets.get('lynxprompt.token:https://lynxprompt.com')).toBe('old-token');
+      expect(await api.loadToken()).toBe('new-token');
       expect(await secrets.get('lynxprompt.token')).toBeUndefined();
       expect(window.showWarningMessage).not.toHaveBeenCalled();
-
-      await api.getUser();
-      expect(mockFetch.mock.calls[0][0]).toBe('https://lynxprompt.com/api/v1/user');
-      expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer old-token');
     });
 
-    it('keeps the user signed in when the workspace names the official server', async () => {
-      await secrets.store('lynxprompt.token', 'old-token');
-      workspace.fs.readFile.mockResolvedValue(
-        Buffer.from('{ "lynxprompt.apiUrl": "https://lynxprompt.geiser.cloud" }')
-      );
-      expect(await api.loadToken()).toBe('old-token');
-    });
-
-    it('asks for a new sign-in when the user setting names another server', async () => {
-      setUrl('https://lp.example.com');
-      await secrets.store('lynxprompt.token', 'old-token');
-
-      expect(await api.loadToken()).toBeUndefined();
-      expect(await secrets.get('lynxprompt.token')).toBeUndefined();
-      expect(window.showWarningMessage).toHaveBeenCalledWith(
-        expect.stringContaining('sign in again'),
-        'Sign In'
-      );
+    it('reads every page of a list from the same server', async () => {
+      await api.setToken('own-token', 'https://lp.example.com');
+      await api.setToken('official-token');
+      const thenSwitch = (key: string) => async () => {
+        setUrl('https://lp.example.com');
+        await api.loadToken();
+        return { ok: true, status: 200, json: async () => ({ [key]: [{ id: '1' }], has_more: true }) };
+      };
+      mockFetch.mockImplementationOnce(thenSwitch('blueprints'));
+      await expect(api.listAllBlueprints()).rejects.toThrow('changed during this command');
       setUrl(undefined);
-      expect(await api.loadToken()).toBeUndefined();
-    });
-
-    it('asks for a new sign-in when the folder settings name another server', async () => {
-      await secrets.store('lynxprompt.token', 'old-token');
-      workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) => {
-        expect(uri.fsPath).toBe('/workspace/.vscode/settings.json');
-        return Buffer.from('{\n  // ours\n  "lynxprompt.apiUrl": "https://lp.example.com",\n}');
-      });
-      window.showWarningMessage.mockResolvedValueOnce('Sign In');
-
-      expect(await api.loadToken()).toBeUndefined();
-      await new Promise((r) => setTimeout(r, 0));
-      expect(commands.executeCommand).toHaveBeenCalledWith('lynxprompt.signIn');
-    });
-
-    it('asks for a new sign-in when the workspace file names another server', async () => {
-      await secrets.store('lynxprompt.token', 'old-token');
-      workspace.workspaceFile = Uri.file('/team.code-workspace');
-      workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) =>
-        Buffer.from(
-          uri.fsPath === '/team.code-workspace'
-            ? '{ "settings": { "lynxprompt.apiUrl": "http://nas:3000" } }'
-            : ''
-        )
-      );
-      try {
-        expect(await api.loadToken()).toBeUndefined();
-      } finally {
-        workspace.workspaceFile = undefined;
-      }
+      await api.loadToken();
+      mockFetch.mockImplementationOnce(thenSwitch('hierarchies'));
+      await expect(api.listAllHierarchies()).rejects.toThrow('changed during this command');
+      expect(mockFetch).toHaveBeenCalledTimes(2);
     });
   });
 

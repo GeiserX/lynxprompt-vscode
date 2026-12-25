@@ -3,7 +3,9 @@ import * as path from "path";
 import { ApiRequestError, LynxPromptApi } from "../api";
 import { LocalFileTreeItem } from "../views/localFilesTree";
 import { BlueprintType, LinkMapping } from "../types";
-import { pathToBlueprintType, blueprintTypeLabel } from "../utils/fileMapping";
+import { pathToBlueprintType, blueprintTypeLabel, resolveInside } from "../utils/fileMapping";
+import { isLinkTo } from "../utils/links";
+import { realDestination } from "../utils/pullTarget";
 import { computeFileChecksum } from "../utils/configDetector";
 import { repositoryRoots } from "../utils/repo";
 
@@ -17,6 +19,7 @@ export async function pushConfig(
     return;
   }
 
+  const server = api.server;
   let fileUri: vscode.Uri;
 
   if (item instanceof LocalFileTreeItem) {
@@ -42,6 +45,21 @@ export async function pushConfig(
 
   const filePath = fileUri.fsPath;
 
+  const realPath = await realDestination(filePath);
+  if (realPath && (await isOutsideFolder(fileUri, realPath))) {
+    const choice = await vscode.window.showWarningMessage(
+      `Push ${realPath}?`,
+      {
+        modal: true,
+        detail: `${vscode.workspace.asRelativePath(fileUri)} is a link to this file, which is outside the workspace folder. Its content goes to LynxPrompt.`,
+      },
+      "Push File"
+    );
+    if (choice !== "Push File") {
+      return;
+    }
+  }
+
   // Detect type
   let detectedType: string | undefined = pathToBlueprintType(filePath);
   if (!detectedType) {
@@ -66,6 +84,14 @@ export async function pushConfig(
     detectedType = picked.type;
   }
 
+  // The answers above were for this file, so it must still be the same one
+  if ((await realDestination(filePath)) !== realPath) {
+    vscode.window.showErrorMessage(
+      `${path.basename(filePath)} now leads to another file; nothing was pushed. Please push again.`
+    );
+    return;
+  }
+
   // Read file content
   const fileContent = await vscode.workspace.fs.readFile(fileUri);
   const content = Buffer.from(fileContent).toString("utf-8");
@@ -76,7 +102,30 @@ export async function pushConfig(
   }
 
   // Check if already linked to a blueprint
-  const linkMapping = linkMappings.get(filePath);
+  let linkMapping = linkMappings.get(filePath);
+  if (linkMapping && !linkMapping.server) {
+    // A link from an earlier version does not name its server: ask once
+    const choice = await vscode.window.showWarningMessage(
+      `Is the blueprint linked to ${path.basename(filePath)} on ${server}?`,
+      {
+        modal: true,
+        detail: "This link was made before links named their server. Yes keeps the link and lets you update that blueprint. No lets you create a new one.",
+      },
+      "Yes",
+      "No"
+    );
+    if (!choice) {
+      return;
+    }
+    if (choice === "Yes") {
+      linkMapping = { ...linkMapping, server };
+      linkMappings.set(filePath, linkMapping);
+    } else {
+      linkMapping = undefined;
+    }
+  } else if (linkMapping && !isLinkTo(server, linkMapping)) {
+    linkMapping = undefined;
+  }
   const basename = path.basename(filePath, path.extname(filePath));
 
   if (linkMapping) {
@@ -114,6 +163,7 @@ export async function pushConfig(
               title: "Updating blueprint...",
             },
             async () => {
+              api.requireServer(server);
               const updated = await api.updateBlueprint(linkMapping.blueprintId, {
                 content,
                 expected_checksum: expectedChecksum,
@@ -124,6 +174,7 @@ export async function pushConfig(
                 blueprintId: linkMapping.blueprintId,
                 lastChecksum: localChecksum,
                 remoteChecksum: updated.content_checksum,
+                server,
               });
             }
           );
@@ -193,15 +244,17 @@ export async function pushConfig(
       title: "Creating blueprint...",
     },
     async () => {
+      api.requireServer(server);
       // Best effort: a server or token without hierarchies still gets the blueprint
       let hierarchyId: string | undefined;
       try {
-        hierarchyId = await repositoryHierarchyId(api, fileUri);
+        hierarchyId = await repositoryHierarchyId(api, fileUri, server);
       } catch (error) {
         vscode.window.showWarningMessage(
           `Blueprint not linked to this repository's hierarchy: ${error instanceof Error ? error.message : String(error)}`
         );
       }
+      api.requireServer(server);
       const created = await api.createBlueprint({
         name: name.trim(),
         description: description?.trim() || undefined,
@@ -219,6 +272,7 @@ export async function pushConfig(
         blueprintId: created.id,
         lastChecksum: localChecksum,
         remoteChecksum: created.content_checksum,
+        server,
       });
     }
   );
@@ -229,6 +283,13 @@ export async function pushConfig(
 
   await vscode.commands.executeCommand("lynxprompt.refreshBlueprints");
   await vscode.commands.executeCommand("lynxprompt.refreshLocalFiles");
+}
+
+/** Whether the file's workspace folder only has a link to `realPath`, a file outside it. */
+async function isOutsideFolder(fileUri: vscode.Uri, realPath: string): Promise<boolean> {
+  const folder = vscode.workspace.getWorkspaceFolder(fileUri);
+  const root = folder && (await realDestination(folder.uri.fsPath));
+  return !!root && !resolveInside(root, path.relative(root, realPath));
 }
 
 /**
@@ -253,7 +314,8 @@ function repositoryPath(fileUri: vscode.Uri): string | undefined {
  */
 async function repositoryHierarchyId(
   api: LynxPromptApi,
-  fileUri: vscode.Uri
+  fileUri: vscode.Uri,
+  server: string | undefined
 ): Promise<string | undefined> {
   const folder = vscode.workspace.getWorkspaceFolder(fileUri);
   if (!folder) {
@@ -272,6 +334,7 @@ async function repositoryHierarchyId(
   if (!roots) {
     return undefined;
   }
+  api.requireServer(server);
   const hierarchies = await api.listAllHierarchies();
   const existing =
     hierarchies.find((h) => h.repository_root === roots.root) ??
@@ -279,5 +342,6 @@ async function repositoryHierarchyId(
   if (existing) {
     return existing.id;
   }
+  api.requireServer(server);
   return (await api.ensureHierarchy(folder.name, roots.root)).id;
 }

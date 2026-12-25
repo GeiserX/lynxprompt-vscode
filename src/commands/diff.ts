@@ -5,6 +5,7 @@ import { BlueprintTreeItem } from "../views/blueprintTree";
 import { LocalFileTreeItem } from "../views/localFilesTree";
 import { Blueprint, LinkMapping } from "../types";
 import { blueprintTypeToPath, resolveInside } from "../utils/fileMapping";
+import { isLinkTo } from "../utils/links";
 
 /** URI scheme of the cloud side of a diff, served from memory. */
 export const CLOUD_SCHEME = "lynxprompt-cloud";
@@ -45,6 +46,7 @@ export async function diffBlueprint(
     return;
   }
 
+  const server = api.server;
   let blueprintId: string | undefined;
   let localFilePath: string | undefined;
 
@@ -52,11 +54,14 @@ export async function diffBlueprint(
     blueprintId = item.blueprint.id;
   } else if (item instanceof LocalFileTreeItem) {
     localFilePath = item.configFile.absolutePath;
-    blueprintId = item.configFile.linkedBlueprintId;
+    const mapping = linkMappings.get(localFilePath);
+    if (!mapping || isLinkTo(server, mapping)) {
+      blueprintId = item.configFile.linkedBlueprintId;
+    }
   } else if (item instanceof vscode.Uri) {
     localFilePath = item.fsPath;
     const mapping = linkMappings.get(item.fsPath);
-    if (mapping) {
+    if (mapping && isLinkTo(server, mapping)) {
       blueprintId = mapping.blueprintId;
     }
   }
@@ -91,7 +96,10 @@ export async function diffBlueprint(
       location: vscode.ProgressLocation.Notification,
       title: "Fetching blueprint for comparison...",
     },
-    async () => api.getBlueprint(blueprintId!)
+    async () => {
+      api.requireServer(server);
+      return api.getBlueprint(blueprintId!);
+    }
   );
 
   // Find local file
@@ -105,7 +113,7 @@ export async function diffBlueprint(
 
     // Check link mappings first
     for (const [localPath, mapping] of linkMappings) {
-      if (mapping.blueprintId === blueprintId) {
+      if (mapping.blueprintId === blueprintId && isLinkTo(server, mapping)) {
         localFilePath = localPath;
         break;
       }
