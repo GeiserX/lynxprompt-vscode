@@ -32,17 +32,18 @@ const [program, server] = await Promise.all([downloadAndUnzipVSCode(process.env.
 const ask = async (does, more = {}) => (await fetch(server.control, { method: "POST", body: JSON.stringify({ does, ...more }) })).json();
 const { url } = await ask("about");
 
-const data = folder("data");
 function write(path, value) {
   fs.mkdirSync(join(path, ".."), { recursive: true });
   fs.writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
 }
-write(join(data, "User/settings.json"), {
+/** The profile, the login and the extensions of the part that runs. No part sees what another one left. */
+let data;
+const settings = {
   // The server of 0.x, which the first sign-in proposes
   "lynxprompt.apiUrl": url,
   "workbench.colorTheme": "Default Dark Modern", "window.dialogStyle": "custom", "security.workspace.trust.startupPrompt": "never", "security.workspace.trust.enabled": true,
   "workbench.startupEditor": "none", "extensions.autoUpdate": false, "update.mode": "none", "telemetry.telemetryLevel": "off",
-});
+};
 const project = folder("project");
 fs.mkdirSync(join(project, ".git"));
 // A folder must not be able to choose the server
@@ -52,9 +53,9 @@ const { ELECTRON_RUN_AS_NODE: _, LYNXPROMPT_API_URL: __, LYNXPROMPT_TOKEN: ___, 
 function editor(part, paths, more) {
   const args = [
     project, "--no-sandbox", "--disable-gpu", "--disable-updates", "--skip-welcome", "--skip-release-notes", "--password-store=basic",
-    `--user-data-dir=${data}`, `--extensions-dir=${folder("extensions")}`, ...paths.map((path) => `--extensionDevelopmentPath=${path}`), ...more,
+    `--user-data-dir=${data}`, `--extensions-dir=${join(data, "extensions")}`, ...paths.map((path) => `--extensionDevelopmentPath=${path}`), ...more,
   ];
-  const env = { ...clean, HOME: folder("home"), USERPROFILE: folder("home"), LYNXPROMPT_CONFIG_DIR: join(base, "config"), PART: part, CONTROL: server.control, LOGS: join(data, "logs"), PROJECT: project, LYNXP: join(here, "../../node_modules/lynxprompt/dist/index.js") };
+  const env = { ...clean, HOME: join(data, "home"), USERPROFILE: join(data, "home"), LYNXPROMPT_CONFIG_DIR: join(data, "config"), PART: part, CONTROL: server.control, LOGS: join(data, "logs"), PROJECT: project, LYNXP: join(here, "../../node_modules/lynxprompt/dist/index.js") };
   // One part takes 20 seconds. An editor that waits for a person would wait for ever
   const child = spawn(program, args, { stdio: "inherit", env, timeout: 90_000, killSignal: "SIGKILL" });
   return new Promise((done) => child.once("exit", done));
@@ -68,7 +69,8 @@ function small(id, name, version, main) {
   write(join(base, id, "main.js"), `const vscode = require("vscode");\n${main}`);
   return join(base, id);
 }
-const thenQuit = (work, seconds) => `exports.activate = async ({ secrets, workspaceState }) => {\n${work}\nsetTimeout(() => vscode.commands.executeCommand("workbench.action.quit"), ${seconds * 1000});\n};`;
+// VS Code saves its state a moment later, and an editor that quits at once can lose it
+const thenQuit = (work) => `exports.activate = async ({ secrets, workspaceState }) => {\n${work}\nsetTimeout(() => vscode.commands.executeCommand("workbench.action.quit"), 5000);\n};`;
 
 const parts = {
   main: () => inEditor("main", extension, [TRUST]),
@@ -77,7 +79,7 @@ const parts = {
     const vsix = process.env.VSIX ?? join(base, "lynxprompt.vsix");
     if (!process.env.VSIX) execFileSync(process.execPath, [join(here, "../../node_modules/@vscode/vsce/vsce"), "package", "--out", vsix], { cwd: extension, stdio: "ignore" });
     const [cli, ...args] = resolveCliArgsFromVSCodeExecutablePath(program);
-    execFileSync(cli, [...args.filter((a) => !/^--(extensions|user-data)-dir/.test(a)), "--no-sandbox", `--user-data-dir=${data}`, `--extensions-dir=${folder("extensions")}`, "--install-extension", vsix], { stdio: "ignore", env: clean, shell: process.platform === "win32" });
+    execFileSync(cli, [...args.filter((a) => !/^--(extensions|user-data)-dir/.test(a)), "--no-sandbox", `--user-data-dir=${data}`, `--extensions-dir=${join(data, "extensions")}`, "--install-extension", vsix], { stdio: "ignore", env: clean, shell: process.platform === "win32" });
     const tests = small("tests", "tests", "1.0.0", "");
     fs.copyFileSync(suite, join(tests, ".editor-tests.cjs"));
     await inEditor("untrusted", tests, []);
@@ -87,15 +89,15 @@ const parts = {
   /** From 0.x to this version. With tests the editor keeps nothing on the disk, so this starts it as a person does. */
   async upgrade() {
     await editor("upgrade", [small("before", manifest.name, "0.1.93", thenQuit(`await secrets.store("lynxprompt.token:${url}", "old-token");
-      await workspaceState.update("lynxprompt.linkMappings", { a: { localPath: "OLD.md", blueprintId: "bp_1" } });`, 1))], [TRUST]);
+      await workspaceState.update("lynxprompt.linkMappings", { a: { localPath: "OLD.md", blueprintId: "bp_1" } });`))], [TRUST]);
     const logged = () => fs.readdirSync(join(data, "logs"), { recursive: true }).filter((f) => f.endsWith("-LynxPrompt.log")).map((f) => fs.readFileSync(join(data, "logs", f), "utf8")).join("");
-    // Quits when the text is in the log. The second time there is none, so it waits long enough for one
-    const start = (seconds) => editor("upgrade", [extension, small("driver", "driver", "1.0.0", thenQuit(`await vscode.extensions.getExtension("lynxprompt.lynxprompt").activate();
+    // Waits for the text in the log. The second start finds it there already, and has 5 seconds to say it again
+    const start = () => editor("upgrade", [extension, small("driver", "driver", "1.0.0", thenQuit(`await vscode.extensions.getExtension("lynxprompt.lynxprompt").activate();
       const { readdirSync, readFileSync } = require("fs");
       const said = () => readdirSync(process.env.LOGS, { recursive: true }).some((f) => f.endsWith("-LynxPrompt.log") && readFileSync(process.env.LOGS + "/" + f, "utf8").includes("have no effect"));
-      for (let i = 0; i < 100 && !said(); i++) await new Promise((done) => setTimeout(done, 200));`, seconds))], [TRUST]);
-    await start(1);
-    await start(5);
+      for (let i = 0; i < 100 && !said(); i++) await new Promise((done) => setTimeout(done, 200));`))], [TRUST]);
+    await start();
+    await start();
     const all = logged();
     for (const text of ["Sign in once again", `${url}/settings`, "choose its item: OLD.md", "The settings of the old version have no effect"]) {
       const times = all.split(text).length - 1;
@@ -108,6 +110,9 @@ const parts = {
 let failed = 0;
 try {
   for (const part of process.env.PARTS?.split(",") ?? Object.keys(parts)) {
+    data = folder(part);
+    fs.mkdirSync(join(data, "home"));
+    write(join(data, "User/settings.json"), settings);
     await parts[part]().then(() => console.log(`${part}: passed`), (error) => { failed++; console.log(`${part}: failed: ${error.message}`); });
   }
 } finally {
