@@ -1,0 +1,294 @@
+import { join, sep } from "node:path";
+import * as vscode from "vscode";
+import {
+  check, count, diff, line, listed, login, logout, openSession, Problem, projectFolder, pull, push, PushStopped, status, visible,
+  type Checked, type Context, type ItemDiff, type Line, type Pulled, type PullOptions, type Pushed, type PushOptions,
+} from "lynxprompt/client";
+import { oldServer } from "./before";
+import { agrees, documentOf, log, notify, plain, problemOf, reasons, say } from "./ui";
+import { Row } from "./view";
+
+// Sign in, pull, push and compare. The shared client decides, checks and asks.
+// This file only finds out what the person means.
+
+type Pick_ = vscode.QuickPickItem & { run?: () => Promise<void> };
+const pickOf = (label: Line, run: () => Promise<void>, description?: Line, detail?: Line): Pick_ =>
+  ({ label: plain(label), run, description: description && plain(description), detail: detail && plain(detail) });
+const separator = (label: string): Pick_ => ({ label, kind: vscode.QuickPickItemKind.Separator });
+async function choose(picks: Pick_[] | Promise<Pick_[]>, title: string): Promise<void> {
+  await (await vscode.window.showQuickPick(picks, { title, matchOnDescription: true, matchOnDetail: true }))?.run?.();
+}
+
+// ---- sign in and out
+
+export async function signIn(context: Context): Promise<void> {
+  // The one of the last login, and before the first one the one that 0.x had
+  const known = context.settings.logins().server ?? oldServer() ?? (await openSession(context)).origin;
+  const server = await vscode.window.showInputBox({ title: "Sign in to LynxPrompt", prompt: "The address of the server. lynxp uses it too.", value: known, ignoreFocusOut: true });
+  if (!server?.trim()) return;
+  const stop = new AbortController();
+  const done = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "LynxPrompt", cancellable: true }, async (progress, token) => {
+    token.onCancellationRequested(() => stop.abort());
+    return login(context, {
+      server: server.trim(), signal: stop.signal,
+      show: (page, code) => {
+        progress.report({ message: `Type the code ${code} at ${plain(visible(page))}` });
+        void open(page, code).then((isOpen) => { if (!isOpen) stop.abort(); });
+      },
+    });
+  }).then((found) => found, (error) => {
+    if (stop.signal.aborted && error instanceof Problem && error.code === "stopped") return null;
+    throw error;
+  });
+  if (done) say(context, line`Signed in at ${done.server}. This machine may ${done.role === "read" ? "read" : "read and write"} ${done.collectionId ? "one collection" : "all collections"} until ${done.expiresAt.slice(0, 10)}.`);
+}
+async function open(page: string, code: string): Promise<boolean> {
+  const copy = "Copy Code and Open Page";
+  const choice = await vscode.window.showInformationMessage(`Your code is ${code}`, { modal: true, detail: plain(line`Type it on the page that opens in your browser:\n${page}`) }, copy, "Open Page");
+  if (!choice) return false;
+  if (choice === copy) await vscode.env.clipboard.writeText(code);
+  // The browser of the person, also when this runs on another machine
+  await vscode.env.openExternal(vscode.Uri.parse(page, true));
+  return true;
+}
+
+export async function signOut(context: Context): Promise<void> {
+  const { origin, token } = await openSession(context);
+  if (!token) return say(context, line`This machine has no login for ${origin}.`);
+  if (!(await agrees(line`Sign out of ${origin}?`, [line`This ends the login of this machine on the server. lynxp uses the same login, so it is signed out too.`], "Sign Out"))) return;
+  try {
+    await logout(context, { server: origin });
+  } catch (error) {
+    if (!(error instanceof Problem) || ["settings", "other_server", "no_login"].includes(error.code)) throw error;
+    if (!(await agrees(line`${origin} did not confirm the end of the login`, [error.line], "Forget It on This Machine"))) return;
+    const { revoked } = await logout(context, { server: origin, local: true });
+    if (!revoked) return say(context, line`The login for ${origin} is forgotten on this machine, but the server did not confirm that it ended. It may still work. Revoke it at ${origin}/settings.`, false);
+  }
+  say(context, line`Signed out of ${origin}. The login no longer works.`);
+}
+
+// ---- where a command works
+
+/** The project that a command is about, or undefined when the person chose none. */
+async function folderOf(about: unknown): Promise<string | undefined> {
+  if (about instanceof Row) return about.folder;
+  const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file");
+  if (!folders.length) throw new Problem("no_folder", line`Open a folder first. LynxPrompt works with the files of a project.`);
+  const chosen = about instanceof vscode.Uri ? vscode.workspace.getWorkspaceFolder(about) : folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick();
+  return chosen && projectFolder(chosen.uri.fsPath);
+}
+
+/** The client reads the disk. An editor can hold something newer, which would be left out, or lost under a pull. */
+async function saved(cwd: string): Promise<boolean> {
+  const open = vscode.workspace.textDocuments.filter((d) => d.isDirty && d.uri.scheme === "file" && d.uri.fsPath.startsWith(cwd + sep));
+  if (!open.length) return true;
+  let places = [cwd];
+  try {
+    places = check({ cwd }).map((c) => join(cwd, c.target));
+  } catch { /* Too many folders to look through: then every open file of the project counts */ }
+  const mine = open.filter((d) => places.some((p) => d.uri.fsPath === p || d.uri.fsPath.startsWith(p + sep)));
+  if (!mine.length) return true;
+  if (!(await agrees(line`Save the open files first?`, [line`LynxPrompt works with the files on the disk. Not saved yet:`, ...mine.map((d) => line`  ${d.uri.fsPath.slice(cwd.length + 1)}`)], "Save"))) return false;
+  for (const document of mine) if (!(await document.save())) throw new Problem("not_saved", line`${document.uri.fsPath} could not be saved. Nothing was changed.`);
+  return true;
+}
+
+/** The place that the person means. With copies that differ, only the person knows which one. */
+async function placeOf(row: Row): Promise<string | undefined> {
+  if (row.item?.local !== "copies differ") return row.place;
+  return vscode.window.showQuickPick(row.item.targets.map((t) => plain(visible(t))), { title: "The copies differ. Which one do you mean?" })
+    .then((picked) => row.item!.targets.find((t) => plain(visible(t)) === picked));
+}
+
+// ---- pull
+
+const nameOf = ({ name, targets, version }: Pick<Pulled, "name" | "targets" | "version">): Line => line`${name ?? targets[0]} (version ${version})`;
+
+function sayPulled(context: Context, items: Pulled[]): void {
+  const parts = (["installed", "updated", "kept"] as const).flatMap((result) => {
+    const names = items.filter((i) => i.result === result).map(nameOf);
+    const words = { installed: "Installed", updated: "Updated", kept: "The next push saves your files on top of" };
+    return names.length ? [line`${words[result]} ${listed(names)}.`] : [];
+  });
+  const same = items.filter((i) => i.result === "unchanged").length;
+  if (same) parts.push(line`${count(same, "item is", "items are")} up to date.`);
+  say(context, (parts.length ? parts.join(" ") : "Nothing was changed.") as Line);
+}
+
+/** `one`: the person means one item, so there is a way on when it cannot be done as it stands. */
+async function doPull(context: Context, options: PullOptions, one: boolean): Promise<void> {
+  try {
+    sayPulled(context, await pull(context, options));
+  } catch (error) {
+    if (!one || !(error instanceof Problem)) throw error;
+    if (error.code === "no_place" && !options.to) return namePlace(context, options, error);
+    if (options.replace || options.keep || !(await wayOn(context, options, error))) throw error;
+  }
+}
+async function namePlace(context: Context, options: PullOptions, { line: why }: Problem): Promise<void> {
+  if (!(await agrees(line`This item needs a place`, [why], "Name the Place"))) return;
+  const to = await vscode.window.showInputBox({ title: "Where does it go?", prompt: "A file, or the folder of a skill, from the project folder", placeHolder: ".claude/commands/review.md", ignoreFocusOut: true });
+  if (to?.trim()) await doPull(context, { ...options, to: [to.trim()] }, true);
+}
+const DIFFER = ["conflict", "old_link", "filled"];
+/** Both sides changed. False when this problem has no way on. */
+async function wayOn(context: Context, options: PullOptions, { code, line: why }: Problem): Promise<boolean> {
+  if (!DIFFER.includes(code)) return false;
+  log(why);
+  const [see, take, keep] = ["Compare", "Take the Server's Files", "Keep Mine"];
+  const words = line`${take} asks once more, with the name of every file.${code === "filled" ? "" : ` With ${keep}, the next push saves your files on top of the server's.`}`;
+  const choice = await vscode.window.showWarningMessage("Your files and the server differ", { modal: true, detail: [reasons(why), words].map(plain).join("\n\n") }, ...(code === "filled" ? [take] : [see, take, keep]));
+  if (choice === see) await showDiff(context, options);
+  // The client asks again with the name of every file that it replaces
+  if (choice === take) await doPull(context, { ...options, replace: "ask" }, true);
+  if (choice === keep) await doPull(context, { ...options, keep: true }, true);
+  return true;
+}
+
+export async function pullSome(context: Context, about: unknown): Promise<void> {
+  const cwd = await folderOf(about);
+  if (!cwd || !(await saved(cwd))) return;
+  if (about instanceof Row) {
+    const place = await placeOf(about);
+    if (place) await doPull(context, { cwd, what: [place] }, true);
+    return;
+  }
+  const session = await openSession(context);
+  const load = async (): Promise<Pick_[]> => {
+    const first = [
+      pickOf(line`Everything that is linked here`, () => doPull(context, { cwd }, false)),
+      pickOf(line`An address or a share link …`, async () => {
+        const what = await vscode.window.showInputBox({ title: "Pull from an address", prompt: "The address of an item, a collection or a share link", ignoreFocusOut: true });
+        if (what?.trim()) await doPull(context, { cwd, what: [what.trim()] }, true);
+      }),
+    ];
+    if (!session.token) return [...first, pickOf(line`Sign in to see your library …`, () => signIn(context))];
+    try {
+      const [items, collections] = [await session.api.items({}), await session.api.collections()];
+      const names = new Map(collections.map((c) => [c.id, c.name]));
+      return [
+        ...first, separator("Items"),
+        ...items.map((i) => pickOf(visible(i.name), () => doPull(context, { cwd, what: [i.id] }, true), line`${i.kind}, in ${names.get(i.collectionId) ?? "another collection"}`, visible(i.description ?? ""))),
+        separator("Whole collections"),
+        ...collections.map((c) => pickOf(visible(c.name), () => doPull(context, { cwd, what: [c.id] }, false), line`everything in it`)),
+      ];
+    } finally {
+      session.api.connection.close();
+    }
+  };
+  await choose(load(), "What do you want to pull?");
+}
+
+// ---- push
+
+function sayPushed(context: Context, pushed: Pushed[], refused: Problem[], more: Line[] = []): void {
+  const saved = pushed.filter((p) => p.result !== "unchanged").map(nameOf);
+  const text = [...(saved.length ? [line`Saved ${listed(saved)}.`] : more.length || refused.length ? [] : [line`Nothing to push.`]), ...more, ...refused.map((r) => r.line)];
+  say(context, text.join("\n") as Line, !refused.length && !more.length);
+}
+async function doPush(context: Context, options: PushOptions): Promise<void> {
+  try {
+    const { pushed, refused } = await push(context, options);
+    sayPushed(context, pushed, refused);
+  } catch (error) {
+    if (error instanceof PushStopped) return sayPushed(context, error.pushed, error.refused, [line`Stopped at ${error.at ?? ""}:`, error.line]);
+    if (!(error instanceof Problem) || !options.what || !(await wayOn(context, { cwd: options.cwd, what: options.what }, error))) throw error;
+  }
+}
+
+/** Something without a link: a new item, or the next version of one that is on the server. */
+async function pushNew(context: Context, cwd: string, { target, kind }: Checked): Promise<void> {
+  const session = await openSession(context);
+  if (!session.token) return doPush(context, { cwd, what: [target] });
+  const load = async (): Promise<Pick_[]> => {
+    try {
+      const collections = (await session.api.collections()).filter((c) => c.mine && !c.public).sort((a, b) => Number(b.personal) - Number(a.personal));
+      const items = (await session.api.items({ kind })).filter((i) => i.mine);
+      return [
+        ...collections.map((c) => pickOf(line`New item in ${c.name}`, () => doPush(context, { cwd, what: [target], collection: c.id }))),
+        separator("The next version of"),
+        ...items.map((i) => pickOf(visible(i.name), () => doPush(context, { cwd, what: [target], item: i.id }), line`version ${i.version}`, visible(i.description ?? ""))),
+      ];
+    } finally {
+      session.api.connection.close();
+    }
+  };
+  await choose(load(), plain(line`${target}: save it as`));
+}
+
+export async function pushSome(context: Context, about: unknown): Promise<void> {
+  const cwd = await folderOf(about);
+  if (!cwd || !(await saved(cwd))) return;
+  if (about instanceof Row) {
+    const place = await placeOf(about);
+    if (place) await doPush(context, { cwd, what: [place] });
+    return;
+  }
+  const { items, old } = await status(context, { cwd });
+  const linked = new Set([...items.flatMap((i) => i.targets), ...old.flatMap((o) => [o.file, o.file.replace(/\/SKILL\.md$/, "")])]);
+  const one = (found: Checked) => (linked.has(found.target) ? doPush(context, { cwd, what: [found.target] }) : pushNew(context, cwd, found));
+  const found = check({ cwd, ...(about instanceof vscode.Uri && { what: [about.fsPath] }) });
+  if (about instanceof vscode.Uri && found.length === 1) return one(found[0]);
+  await choose([
+    ...(linked.size ? [pickOf(line`Everything that is linked and changed`, () => doPush(context, { cwd }))] : []),
+    ...found.map((f) => pickOf(visible(f.target), () => one(f), linked.has(f.target) ? line`${f.kind}, linked${f.changes ? ", changed" : ""}` : line`${f.kind}, not linked`, listed(f.problems))),
+  ], "What do you want to push?");
+}
+
+// ---- compare
+
+const textOf = (data: Uint8Array): string | null => {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    return text.includes("\0") ? null : text;
+  } catch {
+    return null;
+  }
+};
+
+/** The server on the left, the file here on the right. */
+async function showDiff(context: Context, { cwd, what }: { cwd: string; what?: string[] }): Promise<void> {
+  const found = await diff(context, { cwd, what });
+  const session = await openSession(context);
+  const pairs: { title: Line; left: vscode.Uri; right: vscode.Uri }[] = [];
+  const hidden: Line[] = [];
+  try {
+    for (const { id, target, files, kind, unavailable } of found as ItemDiff[]) {
+      if (unavailable) continue;
+      const { item, files: there } = await session.api.version(id);
+      for (const { path, state } of files) {
+        const place = kind === "skill" ? `${target}/${path}` : target;
+        const old = there.find((f) => f.path === path);
+        const text = old ? textOf(old.data) : "";
+        if (state === "execute bit") hidden.push(line`${place}: only who can execute it differs.`);
+        else if (text === null) hidden.push(line`${place}: the file on the server is not text.`);
+        else pairs.push({
+          title: line`${place} (server version ${item.version} ↔ here)`,
+          left: documentOf(place, `${session.origin} ${id} version ${item.version}${old ? "" : ", not there"}`, text),
+          right: state === "only on the server" ? documentOf(place, "not here", "") : vscode.Uri.file(join(cwd, place)),
+        });
+      }
+    }
+  } finally {
+    session.api.connection.close();
+  }
+  if (pairs.length === 1) await vscode.commands.executeCommand("vscode.diff", pairs[0].left, pairs[0].right, plain(pairs[0].title));
+  if (pairs.length > 1) await vscode.commands.executeCommand("vscode.changes", "LynxPrompt: server ↔ here", pairs.map(({ left, right }) => [right, left, right]));
+  if (!pairs.length && !hidden.length) hidden.push(line`No differences.`);
+  if (hidden.length) say(context, hidden.join(" ") as Line);
+}
+
+export async function compare(context: Context, about: unknown): Promise<void> {
+  const cwd = await folderOf(about);
+  if (!cwd || !(await saved(cwd))) return;
+  await showDiff(context, { cwd, ...(about instanceof Row && { what: [about.place] }) });
+}
+
+/** What a command could not do. A login that is missing is one button away. */
+export async function report(error: unknown): Promise<void> {
+  const { code, line: why } = problemOf(error);
+  // The person said no, and knows it. Or the window closes, which ends every dialog that is open
+  if (code === "declined" || (error instanceof Error && error.name === "Canceled")) return;
+  const text = [why, ...(DIFFER.includes(code) ? ["Use the buttons of the item in the LynxPrompt view."] : [])].join("\n") as Line;
+  if (await notify("Error", text, ["sign_in_required", "invalid_credential"].includes(code) ? "Sign In" : undefined)) await vscode.commands.executeCommand("lynxprompt.signIn");
+}
