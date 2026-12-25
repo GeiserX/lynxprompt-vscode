@@ -215,7 +215,7 @@ export const commands = {
 
 // --- workspace ---
 const _configValues: Record<string, unknown> = {
-  'lynxprompt.apiUrl': 'https://lynxprompt.geiser.cloud',
+  'lynxprompt.apiUrl': 'https://lynxprompt.com',
   'lynxprompt.autoDetectConfigFiles': true,
   'lynxprompt.watchFileChanges': true,
   'lynxprompt.showStatusBar': true,
@@ -245,6 +245,8 @@ export const workspace = {
   })),
   findFiles: vi.fn().mockResolvedValue([]),
   registerTextDocumentContentProvider: vi.fn().mockReturnValue(new Disposable(() => {})),
+  onDidChangeConfiguration: vi.fn().mockReturnValue(new Disposable(() => {})),
+  workspaceFile: undefined as Uri | undefined,
   onDidCloseTextDocument: vi.fn().mockReturnValue(new Disposable(() => {})),
   openTextDocument: vi.fn().mockResolvedValue({
     getText: vi.fn().mockReturnValue(''),

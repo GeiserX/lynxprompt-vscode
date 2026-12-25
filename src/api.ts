@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import * as crypto from "crypto";
+import * as path from "path";
 import {
   Blueprint,
   BlueprintListItem,
@@ -13,7 +14,7 @@ import {
   ApiError,
   HierarchyListItem,
 } from "./types";
-import { getBaseUrl } from "./utils/baseUrl";
+import { DEFAULT_BASE_URL, getBaseUrl, resolveBaseUrl } from "./utils/baseUrl";
 
 /** A non-2xx answer from the API, with its HTTP status. */
 export class ApiRequestError extends Error {
@@ -33,36 +34,97 @@ export function createPkcePair(): { verifier: string; challenge: string } {
   return { verifier, challenge };
 }
 
+/**
+ * Secret storage key of the sign-in. Earlier versions kept one token under
+ * this exact key; now each server's token has its own key, ending in the
+ * origin that issued it.
+ */
+export const TOKEN_KEY = "lynxprompt.token";
+
+function tokenKey(server: string): string {
+  return `${TOKEN_KEY}:${server}`;
+}
+
+/** Origin of the configured server, or undefined when the setting is unusable. */
+function currentServer(): string | undefined {
+  try {
+    return new URL(getBaseUrl()).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export class LynxPromptApi {
-  private _token: string | undefined;
+  /** The loaded token and the origin of the server that issued it. */
+  private _login: { token: string; server: string } | undefined;
 
   constructor(private readonly _secretStorage: vscode.SecretStorage) {}
 
-  private getBaseUrl(): string {
-    return getBaseUrl();
-  }
-
+  /** The token for the configured server; never one another server issued. */
   get token(): string | undefined {
-    return this._token;
+    return this._login?.server === currentServer() ? this._login?.token : undefined;
   }
 
   async loadToken(): Promise<string | undefined> {
-    this._token = await this._secretStorage.get("lynxprompt.token");
-    return this._token;
+    await this.migrateSharedToken();
+    const server = currentServer();
+    const token = server ? await this._secretStorage.get(tokenKey(server)) : undefined;
+    // The setting can change during the read; that change starts its own load
+    if (server === currentServer()) {
+      this._login = server && token ? { token, server } : undefined;
+    }
+    return this.token;
   }
 
-  async setToken(token: string): Promise<void> {
-    this._token = token;
-    await this._secretStorage.store("lynxprompt.token", token);
+  /** Store the token of `server`, the origin that issued it. */
+  async setToken(token: string, server = new URL(getBaseUrl()).origin): Promise<void> {
+    this._login = { token, server };
+    await this._secretStorage.store(tokenKey(server), token);
   }
 
-  async clearToken(): Promise<void> {
-    this._token = undefined;
-    await this._secretStorage.delete("lynxprompt.token");
+  async clearToken(server = currentServer()): Promise<void> {
+    if (!server) {
+      return;
+    }
+    if (this._login?.server === server) {
+      this._login = undefined;
+    }
+    await this._secretStorage.delete(tokenKey(server));
   }
 
   get isAuthenticated(): boolean {
-    return this._token !== undefined && this._token.length > 0;
+    return !!this.token;
+  }
+
+  /**
+   * Move the one token earlier versions stored to the key of its server. That
+   * is known only when nothing names a server other than the official one.
+   * Otherwise the token is dropped and the user signs in again.
+   */
+  private async migrateSharedToken(): Promise<void> {
+    const token = await this._secretStorage.get(TOKEN_KEY);
+    if (token === undefined) {
+      return;
+    }
+    const official = tokenKey(DEFAULT_BASE_URL);
+    const known =
+      currentServer() === DEFAULT_BASE_URL && !(await workspaceNamesOtherServer());
+    if (known && token && !(await this._secretStorage.get(official))) {
+      await this._secretStorage.store(official, token);
+    }
+    await this._secretStorage.delete(TOKEN_KEY);
+    if (!known && token) {
+      void vscode.window
+        .showWarningMessage(
+          "LynxPrompt now keeps one sign-in per server. Please sign in again.",
+          "Sign In"
+        )
+        .then((choice) => {
+          if (choice === "Sign In") {
+            void vscode.commands.executeCommand("lynxprompt.signIn");
+          }
+        });
+    }
   }
 
   private async request<T>(
@@ -72,7 +134,9 @@ export class LynxPromptApi {
     authenticated = true,
     extraHeaders: Record<string, string> = {}
   ): Promise<T> {
-    const url = `${this.getBaseUrl()}${path}`;
+    const baseUrl = getBaseUrl();
+    const server = new URL(baseUrl).origin;
+    const url = `${baseUrl}${path}`;
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -81,15 +145,17 @@ export class LynxPromptApi {
     };
 
     if (authenticated) {
-      if (!this._token) {
+      if (!this.token) {
         throw new Error("Not authenticated. Please sign in first.");
       }
-      headers["Authorization"] = `Bearer ${this._token}`;
+      headers["Authorization"] = `Bearer ${this.token}`;
     }
 
     const options: RequestInit = {
       method,
       headers,
+      // The token, the sign-in verifier and the body are for this server only
+      redirect: "manual",
     };
 
     if (body !== undefined) {
@@ -97,6 +163,16 @@ export class LynxPromptApi {
     }
 
     const response = await fetch(url, options);
+
+    if (
+      response.type === "opaqueredirect" ||
+      (response.status >= 300 && response.status < 400)
+    ) {
+      const location = response.headers?.get("location");
+      throw new Error(
+        `${server} redirects to ${location || "another address"}. If the server moved, set lynxprompt.apiUrl to its new address.`
+      );
+    }
 
     if (!response.ok) {
       let errorMessage: string;
@@ -108,11 +184,11 @@ export class LynxPromptApi {
       }
 
       if (response.status === 401) {
-        await this.clearToken();
+        await this.clearToken(server);
         await vscode.commands.executeCommand(
           "setContext",
           "lynxprompt.authenticated",
-          false
+          this.isAuthenticated
         );
         throw new Error("Authentication expired. Please sign in again.");
       }
@@ -158,14 +234,16 @@ export class LynxPromptApi {
    * Best effort: sign-out clears the local copy whatever this returns.
    */
   async revokeToken(): Promise<void> {
-    if (!this._token) {
+    const token = this.token;
+    if (!token) {
       return;
     }
     try {
       // Direct fetch with a timeout: an unreachable server must not hold up sign-out
-      await fetch(`${this.getBaseUrl()}/api/cli-auth/revoke`, {
+      await fetch(`${getBaseUrl()}/api/cli-auth/revoke`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${this._token}` },
+        headers: { Authorization: `Bearer ${token}` },
+        redirect: "manual",
         signal: AbortSignal.timeout(10_000),
       });
     } catch {
@@ -261,4 +339,36 @@ export class LynxPromptApi {
       `/api/v1/blueprints/${encodeURIComponent(id)}`
     );
   }
+}
+
+/**
+ * Whether the open workspace sets lynxprompt.apiUrl to a server other than the
+ * official one. Earlier versions followed that value, so their token may come
+ * from there. VS Code no longer reports it, hence the look at the files.
+ */
+async function workspaceNamesOtherServer(): Promise<boolean> {
+  const files = (vscode.workspace.workspaceFolders ?? []).map((folder) =>
+    vscode.Uri.file(path.join(folder.uri.fsPath, ".vscode", "settings.json"))
+  );
+  if (vscode.workspace.workspaceFile) {
+    files.push(vscode.workspace.workspaceFile);
+  }
+  for (const file of files) {
+    let text: string;
+    try {
+      text = Buffer.from(await vscode.workspace.fs.readFile(file)).toString("utf-8");
+    } catch {
+      continue;
+    }
+    for (const [, value] of text.matchAll(/"lynxprompt\.apiUrl"\s*:\s*"([^"]*)"/g)) {
+      try {
+        if (resolveBaseUrl(value) !== DEFAULT_BASE_URL) {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+    }
+  }
+  return false;
 }

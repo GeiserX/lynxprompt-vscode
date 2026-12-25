@@ -10,7 +10,7 @@
     "type": "git",
     "url": "https://github.com/GeiserX/lynxprompt-vscode"
   },
-  "homepage": "https://lynxprompt.geiser.cloud",
+  "homepage": "https://lynxprompt.com",
   "bugs": {
     "url": "https://github.com/GeiserX/lynxprompt-vscode/issues"
   },
@@ -212,8 +212,9 @@
       "properties": {
         "lynxprompt.apiUrl": {
           "type": "string",
-          "default": "https://lynxprompt.geiser.cloud",
-          "description": "Base URL for the LynxPrompt API. Change this if you are self-hosting LynxPrompt.",
+          "default": "https://lynxprompt.com",
+          "scope": "application",
+          "description": "Base URL for the LynxPrompt API. Change this in your user settings if you are self-hosting LynxPrompt. It must use https, except for localhost and private network hosts.",
           "format": "uri"
         },
         "lynxprompt.autoDetectConfigFiles": {

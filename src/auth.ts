@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { LynxPromptApi, createPkcePair } from "./api";
+import { getBaseUrl } from "./utils/baseUrl";
 
 const POLL_INTERVAL_MS = 2000;
 const MAX_POLL_DURATION_MS = 300_000; // 5 minutes
@@ -16,15 +17,19 @@ export async function performDeviceAuth(api: LynxPromptApi): Promise<boolean> {
         progress.report({ message: "Initiating device authentication..." });
 
         const pkce = createPkcePair();
+        // The whole sign-in stays with this server, even if the setting changes
+        const baseUrl = getBaseUrl();
+        const server = new URL(baseUrl).origin;
         const initResponse = await api.initDeviceAuth(pkce.challenge);
+        const authUrl = checkedAuthUrl(initResponse.auth_url, server);
 
         // Open browser for user to sign in
         const opened = await vscode.env.openExternal(
-          vscode.Uri.parse(initResponse.auth_url)
+          vscode.Uri.parse(authUrl)
         );
         if (!opened) {
           vscode.window.showErrorMessage(
-            "Failed to open browser. Please visit: " + initResponse.auth_url
+            "Failed to open browser. Please visit: " + authUrl
           );
         }
 
@@ -40,14 +45,20 @@ export async function performDeviceAuth(api: LynxPromptApi): Promise<boolean> {
         ) {
           await sleep(POLL_INTERVAL_MS);
 
+          if (getBaseUrl() !== baseUrl) {
+            throw new Error(
+              "lynxprompt.apiUrl changed during sign-in. Please sign in again."
+            );
+          }
+
           const pollResponse = await api.pollDeviceAuth(
             initResponse.session_id,
             pkce.verifier
           );
 
           if (pollResponse.status === "completed" && pollResponse.token) {
-            await api.setToken(pollResponse.token);
-            return true;
+            await api.setToken(pollResponse.token, server);
+            return api.isAuthenticated;
           }
 
           if (pollResponse.status === "expired") {
@@ -81,6 +92,26 @@ export async function performDeviceAuth(api: LynxPromptApi): Promise<boolean> {
       }
     }
   );
+}
+
+/**
+ * The sign-in page the server names, when it is a web page of that same
+ * server. Returned as the parsed URL's own text, so the browser gets exactly
+ * the address that was checked.
+ */
+function checkedAuthUrl(raw: string, server: string): string {
+  let url: URL | undefined;
+  try {
+    url = new URL(raw);
+  } catch {
+    // Reported below
+  }
+  if (!url || !/^https?:$/.test(url.protocol) || url.origin !== server) {
+    throw new Error(
+      `${server} sent a sign-in page on another address (${url?.origin ?? "not a URL"}). If that is your server's address, set lynxprompt.apiUrl to it.`
+    );
+  }
+  return url.href;
 }
 
 function sleep(ms: number): Promise<void> {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createMockSecretStorage, workspace, commands } from './__mocks__/vscode';
+import { createMockSecretStorage, workspace, commands, window, Uri } from './__mocks__/vscode';
 import * as crypto from 'crypto';
 import { LynxPromptApi, ApiRequestError, createPkcePair } from '../src/api';
 
@@ -17,7 +17,7 @@ describe('LynxPromptApi', () => {
     api = new LynxPromptApi(secrets as any);
     workspace.getConfiguration.mockReturnValue({
       get: vi.fn().mockImplementation((key: string, defaultValue?: unknown) => {
-        if (key === 'apiUrl') return 'https://lynxprompt.geiser.cloud';
+        if (key === 'apiUrl') return 'https://lynxprompt.com';
         return defaultValue;
       }),
       update: vi.fn(),
@@ -49,7 +49,7 @@ describe('LynxPromptApi', () => {
 
     it('setToken stores in secret storage', async () => {
       await api.setToken('my-token');
-      expect(secrets.store).toHaveBeenCalledWith('lynxprompt.token', 'my-token');
+      expect(secrets.store).toHaveBeenCalledWith('lynxprompt.token:https://lynxprompt.com', 'my-token');
       expect(api.token).toBe('my-token');
       expect(api.isAuthenticated).toBe(true);
     });
@@ -57,7 +57,7 @@ describe('LynxPromptApi', () => {
     it('clearToken removes token', async () => {
       await api.setToken('my-token');
       await api.clearToken();
-      expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token');
+      expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token:https://lynxprompt.com');
       expect(api.token).toBeUndefined();
       expect(api.isAuthenticated).toBe(false);
     });
@@ -83,7 +83,7 @@ describe('LynxPromptApi', () => {
       await api.getUser();
 
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/v1/user',
+        'https://lynxprompt.com/api/v1/user',
         expect.objectContaining({
           method: 'GET',
           headers: expect.objectContaining({
@@ -162,7 +162,7 @@ describe('LynxPromptApi', () => {
 
     it('strips trailing slashes from base URL', async () => {
       workspace.getConfiguration.mockReturnValue({
-        get: vi.fn().mockReturnValue('https://lynxprompt.geiser.cloud///'),
+        get: vi.fn().mockReturnValue('https://lynxprompt.com///'),
         update: vi.fn(),
         has: vi.fn(),
         inspect: vi.fn(),
@@ -176,13 +176,13 @@ describe('LynxPromptApi', () => {
 
       await api.getUser();
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/v1/user',
+        'https://lynxprompt.com/api/v1/user',
         expect.any(Object)
       );
     });
 
-    it.each(['https://lynxprompt.com', 'https://lynxprompt.com/'])(
-      'sends a saved legacy official URL (%s) to the new host',
+    it.each(['https://lynxprompt.geiser.cloud', 'https://lynxprompt.geiser.cloud/'])(
+      'sends the earlier official URL (%s) to lynxprompt.com',
       async (saved) => {
         workspace.getConfiguration.mockReturnValue({
           get: vi.fn().mockReturnValue(saved),
@@ -194,7 +194,7 @@ describe('LynxPromptApi', () => {
 
         await api.getUser();
         expect(mockFetch).toHaveBeenCalledWith(
-          'https://lynxprompt.geiser.cloud/api/v1/user',
+          'https://lynxprompt.com/api/v1/user',
           expect.any(Object)
         );
       }
@@ -207,6 +207,7 @@ describe('LynxPromptApi', () => {
         has: vi.fn(),
         inspect: vi.fn(),
       });
+      await api.setToken('own-token');
       mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ id: '1' }) });
 
       await api.getUser();
@@ -214,6 +215,166 @@ describe('LynxPromptApi', () => {
         'https://lp.example.com/api/v1/user',
         expect.any(Object)
       );
+    });
+  });
+
+  describe('one sign-in per server', () => {
+    const setUrl = (url: string | undefined) =>
+      workspace.getConfiguration.mockReturnValue({
+        get: vi.fn().mockImplementation((_key: string, fallback?: unknown) => url ?? fallback),
+        update: vi.fn(),
+        has: vi.fn(),
+        inspect: vi.fn(),
+      });
+
+    beforeEach(() => {
+      workspace.fs.readFile.mockReset().mockResolvedValue(Buffer.from(''));
+      mockFetch.mockReset().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
+    });
+
+    it('keeps the token bound to the server it was issued by', async () => {
+      await api.setToken('official-token');
+      setUrl('https://lp.example.com');
+
+      expect(api.isAuthenticated).toBe(false);
+      expect(api.token).toBeUndefined();
+      await expect(api.getUser()).rejects.toThrow('Not authenticated');
+      await api.revokeToken();
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      await api.loadToken();
+      await expect(api.getUser()).rejects.toThrow('Not authenticated');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('finds the sign-in of each server again after a switch', async () => {
+      await api.setToken('official-token');
+      setUrl('https://lp.example.com');
+      await api.setToken('own-token');
+
+      setUrl(undefined);
+      expect(await api.loadToken()).toBe('official-token');
+      setUrl('https://lp.example.com/');
+      expect(await api.loadToken()).toBe('own-token');
+      await api.clearToken();
+      setUrl('https://lynxprompt.geiser.cloud');
+      expect(await api.loadToken()).toBe('official-token');
+    });
+
+    it('is signed out while the setting is not usable', async () => {
+      await api.setToken('official-token');
+      setUrl('http://lp.example.com');
+
+      expect(api.isAuthenticated).toBe(false);
+      expect(await api.loadToken()).toBeUndefined();
+      await expect(api.getUser()).rejects.toThrow('https://');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('a 401 ends only the sign-in of the server that answered', async () => {
+      await api.setToken('official-token');
+      mockFetch.mockImplementationOnce(async () => {
+        setUrl('https://lp.example.com');
+        await api.setToken('own-token');
+        return { ok: false, status: 401, statusText: 'Unauthorized', json: async () => ({ error: 'x' }) };
+      });
+
+      await expect(api.getUser()).rejects.toThrow('sign in again');
+      expect(api.token).toBe('own-token');
+      expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token:https://lynxprompt.com');
+    });
+
+    it.each([
+      ['no saved URL', undefined],
+      ['the official URL', 'https://lynxprompt.com'],
+      ['the earlier official URL', 'https://lynxprompt.geiser.cloud'],
+    ])('keeps a user of the official server signed in after the update: %s', async (_name, url) => {
+      setUrl(url);
+      await secrets.store('lynxprompt.token', 'old-token');
+
+      expect(await api.loadToken()).toBe('old-token');
+      expect(await secrets.get('lynxprompt.token:https://lynxprompt.com')).toBe('old-token');
+      expect(await secrets.get('lynxprompt.token')).toBeUndefined();
+      expect(window.showWarningMessage).not.toHaveBeenCalled();
+
+      await api.getUser();
+      expect(mockFetch.mock.calls[0][0]).toBe('https://lynxprompt.com/api/v1/user');
+      expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer old-token');
+    });
+
+    it('keeps the user signed in when the workspace names the official server', async () => {
+      await secrets.store('lynxprompt.token', 'old-token');
+      workspace.fs.readFile.mockResolvedValue(
+        Buffer.from('{ "lynxprompt.apiUrl": "https://lynxprompt.geiser.cloud" }')
+      );
+      expect(await api.loadToken()).toBe('old-token');
+    });
+
+    it('asks for a new sign-in when the user setting names another server', async () => {
+      setUrl('https://lp.example.com');
+      await secrets.store('lynxprompt.token', 'old-token');
+
+      expect(await api.loadToken()).toBeUndefined();
+      expect(await secrets.get('lynxprompt.token')).toBeUndefined();
+      expect(window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('sign in again'),
+        'Sign In'
+      );
+      setUrl(undefined);
+      expect(await api.loadToken()).toBeUndefined();
+    });
+
+    it('asks for a new sign-in when the folder settings name another server', async () => {
+      await secrets.store('lynxprompt.token', 'old-token');
+      workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) => {
+        expect(uri.fsPath).toBe('/workspace/.vscode/settings.json');
+        return Buffer.from('{\n  // ours\n  "lynxprompt.apiUrl": "https://lp.example.com",\n}');
+      });
+      window.showWarningMessage.mockResolvedValueOnce('Sign In');
+
+      expect(await api.loadToken()).toBeUndefined();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(commands.executeCommand).toHaveBeenCalledWith('lynxprompt.signIn');
+    });
+
+    it('asks for a new sign-in when the workspace file names another server', async () => {
+      await secrets.store('lynxprompt.token', 'old-token');
+      workspace.workspaceFile = Uri.file('/team.code-workspace');
+      workspace.fs.readFile.mockImplementation(async (uri: { fsPath: string }) =>
+        Buffer.from(
+          uri.fsPath === '/team.code-workspace'
+            ? '{ "settings": { "lynxprompt.apiUrl": "http://nas:3000" } }'
+            : ''
+        )
+      );
+      try {
+        expect(await api.loadToken()).toBeUndefined();
+      } finally {
+        workspace.workspaceFile = undefined;
+      }
+    });
+  });
+
+  describe('redirects', () => {
+    it('does not follow a redirect with the token', async () => {
+      await api.setToken('test-token');
+      mockFetch.mockReset().mockResolvedValue({
+        ok: false,
+        status: 308,
+        headers: new Headers({ location: 'https://elsewhere.example.com/api/v1/user' }),
+        json: async () => ({}),
+      });
+
+      await expect(api.getUser()).rejects.toThrow(
+        'https://lynxprompt.com redirects to https://elsewhere.example.com/api/v1/user'
+      );
+      expect(mockFetch.mock.calls[0][1].redirect).toBe('manual');
+      expect(api.token).toBe('test-token');
+
+      await api.revokeToken();
+      expect(mockFetch.mock.calls[1][1].redirect).toBe('manual');
+      await expect(api.pollDeviceAuth('s', 'v')).rejects.toThrow('redirects to');
+      expect(mockFetch).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -229,7 +390,7 @@ describe('LynxPromptApi', () => {
       const result = await api.initDeviceAuth('challenge-abc');
       expect(result).toEqual(mockResponse);
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/cli-auth/init',
+        'https://lynxprompt.com/api/cli-auth/init',
         expect.objectContaining({
           method: 'POST',
           headers: expect.not.objectContaining({ Authorization: expect.any(String) }),
@@ -248,7 +409,7 @@ describe('LynxPromptApi', () => {
       const result = await api.pollDeviceAuth('sess-123', 'verifier-xyz');
       expect(result).toEqual(mockResponse);
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/cli-auth/poll?session=sess-123',
+        'https://lynxprompt.com/api/cli-auth/poll?session=sess-123',
         expect.objectContaining({ method: 'GET' })
       );
     });
@@ -262,7 +423,7 @@ describe('LynxPromptApi', () => {
 
       await api.pollDeviceAuth('sess with spaces', 'verifier-xyz');
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/cli-auth/poll?session=sess%20with%20spaces',
+        'https://lynxprompt.com/api/cli-auth/poll?session=sess%20with%20spaces',
         expect.any(Object)
       );
     });
@@ -305,7 +466,7 @@ describe('LynxPromptApi', () => {
       await api.revokeToken();
 
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/cli-auth/revoke',
+        'https://lynxprompt.com/api/cli-auth/revoke',
         expect.objectContaining({
           method: 'POST',
           headers: expect.objectContaining({ Authorization: 'Bearer tok-1' }),
@@ -366,8 +527,8 @@ describe('LynxPromptApi', () => {
       const all = await api.listAllBlueprints();
 
       expect(all).toHaveLength(150);
-      expect(mockFetch.mock.calls[0][0]).toBe('https://lynxprompt.geiser.cloud/api/v1/blueprints?limit=100&offset=0');
-      expect(mockFetch.mock.calls[1][0]).toBe('https://lynxprompt.geiser.cloud/api/v1/blueprints?limit=100&offset=100');
+      expect(mockFetch.mock.calls[0][0]).toBe('https://lynxprompt.com/api/v1/blueprints?limit=100&offset=0');
+      expect(mockFetch.mock.calls[1][0]).toBe('https://lynxprompt.com/api/v1/blueprints?limit=100&offset=100');
     });
   });
 
@@ -404,7 +565,7 @@ describe('LynxPromptApi', () => {
       const result = await api.listBlueprints();
       expect(result).toEqual(mockResponse);
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/v1/blueprints?limit=100&offset=0',
+        'https://lynxprompt.com/api/v1/blueprints?limit=100&offset=0',
         expect.any(Object)
       );
     });
@@ -418,7 +579,7 @@ describe('LynxPromptApi', () => {
 
       await api.listBlueprints(50, 10, 'PUBLIC');
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/v1/blueprints?limit=50&offset=10&visibility=PUBLIC',
+        'https://lynxprompt.com/api/v1/blueprints?limit=50&offset=10&visibility=PUBLIC',
         expect.any(Object)
       );
     });
@@ -434,7 +595,7 @@ describe('LynxPromptApi', () => {
       const result = await api.getBlueprint('1');
       expect(result).toEqual(bp);
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/v1/blueprints/1',
+        'https://lynxprompt.com/api/v1/blueprints/1',
         expect.any(Object)
       );
     });
@@ -448,7 +609,7 @@ describe('LynxPromptApi', () => {
 
       await api.getBlueprint('a/b');
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/v1/blueprints/a%2Fb',
+        'https://lynxprompt.com/api/v1/blueprints/a%2Fb',
         expect.any(Object)
       );
     });
@@ -469,7 +630,7 @@ describe('LynxPromptApi', () => {
 
       expect(result).toEqual(bp);
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/v1/blueprints',
+        'https://lynxprompt.com/api/v1/blueprints',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify({ name: 'New BP', type: 'AGENTS_MD', content: '# Test' }),
@@ -488,7 +649,7 @@ describe('LynxPromptApi', () => {
       const result = await api.updateBlueprint('1', { name: 'Updated' });
       expect(result).toEqual(bp);
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/v1/blueprints/1',
+        'https://lynxprompt.com/api/v1/blueprints/1',
         expect.objectContaining({ method: 'PUT' })
       );
     });
@@ -501,7 +662,7 @@ describe('LynxPromptApi', () => {
 
       await api.deleteBlueprint('1');
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://lynxprompt.geiser.cloud/api/v1/blueprints/1',
+        'https://lynxprompt.com/api/v1/blueprints/1',
         expect.objectContaining({ method: 'DELETE' })
       );
     });

@@ -23,7 +23,7 @@ describe('signIn', () => {
     secrets = createMockSecretStorage();
     api = new LynxPromptApi(secrets as any);
     workspace.getConfiguration.mockReturnValue({
-      get: vi.fn().mockReturnValue('https://lynxprompt.geiser.cloud'),
+      get: vi.fn().mockReturnValue('https://lynxprompt.com'),
       update: vi.fn(),
       has: vi.fn(),
       inspect: vi.fn(),
@@ -54,7 +54,7 @@ describe('signIn', () => {
 
     await signIn(api);
 
-    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token');
+    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token:https://lynxprompt.com');
     expect(commands.executeCommand).toHaveBeenCalledWith(
       'setContext',
       'lynxprompt.authenticated',

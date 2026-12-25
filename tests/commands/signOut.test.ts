@@ -15,7 +15,7 @@ describe('signOut', () => {
     secrets = createMockSecretStorage();
     api = new LynxPromptApi(secrets as any);
     workspace.getConfiguration.mockReturnValue({
-      get: vi.fn().mockReturnValue('https://lynxprompt.geiser.cloud'),
+      get: vi.fn().mockReturnValue('https://lynxprompt.com'),
       update: vi.fn(),
       has: vi.fn(),
       inspect: vi.fn(),
@@ -48,7 +48,7 @@ describe('signOut', () => {
 
     await signOut(api);
 
-    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token');
+    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token:https://lynxprompt.com');
     expect(commands.executeCommand).toHaveBeenCalledWith(
       'setContext',
       'lynxprompt.authenticated',
@@ -68,13 +68,13 @@ describe('signOut', () => {
     await signOut(api);
 
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://lynxprompt.geiser.cloud/api/cli-auth/revoke',
+      'https://lynxprompt.com/api/cli-auth/revoke',
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({ Authorization: 'Bearer token' }),
       })
     );
-    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token');
+    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token:https://lynxprompt.com');
   });
 
   it('refreshes blueprints after signing out', async () => {

@@ -3,7 +3,7 @@ import * as path from "path";
 import { LynxPromptApi } from "../api";
 import { BlueprintTreeItem } from "../views/blueprintTree";
 import { LocalFileTreeItem } from "../views/localFilesTree";
-import { LinkMapping } from "../types";
+import { Blueprint, LinkMapping } from "../types";
 import { blueprintTypeToPath, resolveInside } from "../utils/fileMapping";
 
 /** URI scheme of the cloud side of a diff, served from memory. */
@@ -19,6 +19,20 @@ export const cloudContentProvider: vscode.TextDocumentContentProvider = {
 /** Drop the content of a closed cloud document. */
 export function forgetCloudContent(uri: vscode.Uri): void {
   cloudContent.delete(uri.toString());
+}
+
+/**
+ * A read-only virtual document with the cloud version: nothing is written into
+ * the workspace, where a PRIVATE blueprint's content could get committed.
+ * One URI per comparison, so an open diff keeps the snapshot it was opened with.
+ */
+export function cloudDocument(blueprint: Blueprint, ext: string): vscode.Uri {
+  const uri = vscode.Uri.from({
+    scheme: CLOUD_SCHEME,
+    path: `/${++comparisons}/${blueprint.id}-cloud${ext}`,
+  });
+  cloudContent.set(uri.toString(), blueprint.content);
+  return uri;
 }
 
 export async function diffBlueprint(
@@ -118,15 +132,10 @@ export async function diffBlueprint(
     }
   }
 
-  // The cloud side is a read-only virtual document: nothing is written into
-  // the workspace, where a PRIVATE blueprint's content could get committed.
-  // One URI per comparison, so an open diff keeps the snapshot it was opened with
-  const ext = localFilePath ? path.extname(localFilePath) : ".md";
-  const cloudUri = vscode.Uri.from({
-    scheme: CLOUD_SCHEME,
-    path: `/${++comparisons}/${blueprint.id}-cloud${ext}`,
-  });
-  cloudContent.set(cloudUri.toString(), blueprint.content);
+  const cloudUri = cloudDocument(
+    blueprint,
+    localFilePath ? path.extname(localFilePath) : ".md"
+  );
 
   if (localFilePath) {
     const localUri = vscode.Uri.file(localFilePath);
