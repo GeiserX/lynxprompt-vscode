@@ -31,23 +31,29 @@ async function oldLogins(secrets: vscode.SecretStorage): Promise<string[]> {
 export async function tellFrom0(context: vscode.ExtensionContext): Promise<void> {
   const { secrets, workspaceState, globalState } = context;
   const say: Line[] = [];
+  const clear: (() => Thenable<unknown>)[] = [];
 
   const keys = await oldLogins(secrets);
   if (keys.length) {
     const servers = keys.filter((key) => key !== TOKEN).map((key) => key.slice(TOKEN.length + 1));
-    say.push(line`Sign in once again: this version shares its login with lynxp. The old login was removed from this editor and still counts on the server${servers.length ? line` until you revoke it at ${listed(servers.map((s) => `${s}/settings`))}` : ""}.`);
-    for (const key of keys) await secrets.delete(key);
+    say.push(line`Sign in once again: this version shares its login with lynxp. It removes the old login from this editor, but that login still counts on the server${servers.length ? line` until you revoke it at ${listed(servers.map((s) => `${s}/settings`))}` : ""}.`);
+    clear.push(...keys.map((key) => () => secrets.delete(key)));
   }
 
   const links = Object.values(workspaceState.get<Record<string, { localPath?: unknown }>>(LINKS) ?? {}).map((link) => link?.localPath).filter((path) => typeof path === "string");
   if (links.length) say.push(line`Links of the old version are not used any more, because they do not say which version a file came from. To link a file again, push it and choose its item: ${listed(links)}.`);
-  await workspaceState.update(LINKS, undefined);
+  clear.push(() => workspaceState.update(LINKS, undefined));
 
   if (!globalState.get(SAID) && SETTINGS.some((name) => set(name) !== undefined)) {
     say.push(line`The settings of the old version have no effect any more. The server is chosen when you sign in.`);
-    await globalState.update(SAID, true);
+    clear.push(() => globalState.update(SAID, true));
   }
 
-  if (!say.length) return;
-  if (await notify("Warning", [line`LynxPrompt 5 is new.`, ...say].join("\n") as Line, "Sign In")) await vscode.commands.executeCommand("lynxprompt.signIn");
+  // The notice comes before the first step. So when a step fails, the next start says it again, and nothing is removed without a word
+  const notice = say.length ? notify("Warning", [line`LynxPrompt 5 is new.`, ...say].join("\n") as Line, "Sign In") : Promise.resolve(false);
+  // One step that fails does not stop the others
+  const cleared = Promise.allSettled(clear.map(async (step) => step())).then((steps) => {
+    for (const step of steps) if (step.status === "rejected") throw step.reason;
+  });
+  await Promise.all([cleared, notice.then((yes) => (yes ? vscode.commands.executeCommand("lynxprompt.signIn") : undefined))]);
 }
