@@ -3,7 +3,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import * as commands from "../../src/commands";
 import { activate } from "../../src/extension";
 import { Talk } from "../../src/ui";
-import { registered, reset, saves, window } from "./vscode";
+import { Items } from "../../src/view";
+import { registered, reset, saves, Uri, window } from "./vscode";
 
 vi.mock("../../src/commands", () => ({ signIn: vi.fn(), signOut: vi.fn(), pullSome: vi.fn(), pushSome: vi.fn(), compare: vi.fn(), report: vi.fn() }));
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
@@ -44,9 +45,20 @@ it("runs one command at a time, with a talk of its own, and looks again afterwar
   expect(vi.mocked(commands.pullSome).mock.lastCall).toMatchObject([{ userAgent: "lynxprompt-vscode/5.0.0" }, "about"]);
   expect(vi.mocked(commands.pullSome).mock.lastCall![0].ui).toBeInstanceOf(Talk);
   expect(looked).toHaveBeenCalledOnce();
-  saves.at(-1)!();
   registered.get("lynxprompt.refresh")!();
-  expect(looked).toHaveBeenCalledTimes(3);
+  expect(looked).toHaveBeenCalledTimes(2);
+});
+
+it("looks again after a save, only when the view is open and the file is on the disk", () => {
+  const onSaved = vi.spyOn(Items.prototype, "onSaved");
+  const view = window.createTreeView.mock.results.at(-1)!.value as { visible: boolean };
+  saves.at(-1)!({ uri: new Uri("vscode-vfs", "/p/AGENTS.md") });
+  view.visible = false;
+  saves.at(-1)!({ uri: Uri.file("/p/AGENTS.md") });
+  expect(onSaved).not.toHaveBeenCalled();
+  view.visible = true;
+  saves.at(-1)!({ uri: Uri.file("/p/AGENTS.md") });
+  expect(onSaved.mock.calls).toEqual([["/p/AGENTS.md"]]);
 });
 
 it("reports a failure and is ready for the next command", async () => {

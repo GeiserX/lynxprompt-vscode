@@ -62,3 +62,44 @@ it("has a line per folder when there are more, and leaves out what is not on a d
   expect(await rows()).toEqual([]);
   expect(items.getTreeItem(parents[0])).toBe(parents[0]);
 });
+
+it("looks again once after saves in a row, and never for a file that it does not list", async () => {
+  vi.useFakeTimers();
+  try {
+    const looked = vi.fn();
+    items.onDidChangeTreeData(looked);
+    const save = (...paths: string[]) => { paths.forEach((path) => items.onSaved(path)); vi.advanceTimersByTime(1000); return looked.mock.calls.splice(0).length; };
+    // Before the first look nothing is listed
+    expect(save("/p/AGENTS.md")).toBe(0);
+    answer([item({ targets: [".agents/skills/tidy", ".claude/skills/tidy"] })], { old: [{ file: "CLAUDE.md", outcome: "pull", note: line`Newer.` }] });
+    await rows();
+    expect(save("/p/src/app.ts", "/p/AGENTS.md", "/p/.agents/skills/tidy-two/SKILL.md", "/q/CLAUDE.md")).toBe(0);
+    for (const path of [".agents/skills/tidy/SKILL.md", ".claude/skills/tidy/run.sh", "CLAUDE.md", ".lynxprompt/items.json"]) expect(save(`/p/${path}`)).toBe(1);
+    expect(save("/p/CLAUDE.md", "/p/.agents/skills/tidy/SKILL.md", "/p/CLAUDE.md")).toBe(1);
+    // A look by itself makes the one that waits needless, and the end of the extension too
+    items.onSaved("/p/CLAUDE.md");
+    items.refresh();
+    expect(save()).toBe(1);
+    items.onSaved("/p/CLAUDE.md");
+    items.dispose();
+    expect(save()).toBe(0);
+    // Without the server, what was listed still counts
+    vi.mocked(status).mockRejectedValue(new Problem("network", line`Not reached.`));
+    await rows();
+    expect(save("/p/CLAUDE.md")).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("looks again when the links are repaired, also when it could never read them", async () => {
+  vi.mocked(status).mockRejectedValue(new Problem("tracking", line`Broken.`));
+  await rows();
+  vi.useFakeTimers();
+  const looked = vi.fn();
+  items.onDidChangeTreeData(looked);
+  items.onSaved("/p/.lynxprompt/items.json");
+  vi.advanceTimersByTime(1000);
+  vi.useRealTimers();
+  expect(looked).toHaveBeenCalledOnce();
+});

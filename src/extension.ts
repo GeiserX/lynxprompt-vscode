@@ -33,6 +33,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     view,
+    items,
     vscode.workspace.registerTextDocumentContentProvider(SCHEME, documentProvider),
     command("signIn", "Sign In", signIn),
     command("signOut", "Sign Out", signOut),
@@ -40,7 +41,7 @@ export function activate(context: vscode.ExtensionContext): void {
     command("push", "Push", pushSome),
     command("compare", "Compare", compare),
     vscode.commands.registerCommand("lynxprompt.refresh", () => items.refresh()),
-    vscode.workspace.onDidSaveTextDocument(() => { if (view.visible) items.refresh(); }),
+    vscode.workspace.onDidSaveTextDocument(({ uri }) => { if (view.visible && uri.scheme === "file") items.onSaved(uri.fsPath); }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => items.refresh()),
   );
   tellFrom0(context).catch(report);

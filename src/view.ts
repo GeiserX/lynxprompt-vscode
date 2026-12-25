@@ -1,3 +1,4 @@
+import { join, sep } from "node:path";
 import * as vscode from "vscode";
 import { line, projectFolder, Settings, status, visible, type Context, type ItemStatus, type Line, type Status } from "lynxprompt/client";
 import { nobody, plain, problemOf } from "./ui";
@@ -8,6 +9,11 @@ import { nobody, plain, problemOf } from "./ui";
 export class Row extends vscode.TreeItem {
   constructor(readonly folder: string, label: Line, readonly item: ItemStatus | null, readonly place: string) { super(plain(label)); }
 }
+/** Where the client keeps the links of a project. */
+export const TRACKING = ".lynxprompt/items.json";
+/** Whether a path is a place, or lies in it. */
+export const isAt = (path: string, place: string): boolean => path === place || path.startsWith(place + sep);
+
 class Folder extends vscode.TreeItem {
   constructor(readonly path: string, name: string) { super(plain(visible(name)), vscode.TreeItemCollapsibleState.Expanded); }
 }
@@ -42,9 +48,22 @@ export class Items implements vscode.TreeDataProvider<vscode.TreeItem> {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
   view: vscode.TreeView<vscode.TreeItem> | undefined;
+  /** For each open folder, the files that the view tells about. */
+  private readonly places = new Map<string, string[]>();
+  private soon: NodeJS.Timeout | undefined;
   constructor(private readonly userAgent: string) {}
 
-  refresh(): void { this.changed.fire(); }
+  refresh(): void {
+    clearTimeout(this.soon);
+    this.changed.fire();
+  }
+  /** After a save. Each look asks the server, so other files count for nothing, and several saves in a row for one look. */
+  onSaved(path: string): void {
+    if (![...this.places.values()].flat().some((place) => isAt(path, place))) return;
+    clearTimeout(this.soon);
+    this.soon = setTimeout(() => this.refresh(), 500);
+  }
+  dispose(): void { clearTimeout(this.soon); }
   getTreeItem(row: vscode.TreeItem): vscode.TreeItem { return row; }
 
   async getChildren(parent?: vscode.TreeItem): Promise<vscode.TreeItem[]> {
@@ -59,7 +78,10 @@ export class Items implements vscode.TreeDataProvider<vscode.TreeItem> {
     const context: Context = { ui: nobody, settings: new Settings(), userAgent: this.userAgent };
     try {
       const folder = projectFolder(path);
+      // When the server cannot be reached, the places of the last look stay
+      if (!this.places.has(path)) this.places.set(path, [join(folder, TRACKING)]);
       const now = await status(context, { cwd: folder });
+      this.places.set(path, [TRACKING, ...now.items.flatMap((i) => i.targets), ...now.old.map((o) => o.file)].map((place) => join(folder, place)));
       // The title, because VS Code shows no description when a container has one view
       if (this.view) this.view.title = plain(line`${now.server.replace(/^https:\/\//, "")}${now.signedIn ? "" : ", not signed in"}`);
       await vscode.commands.executeCommand("setContext", "lynxprompt.signedIn", now.signedIn);
