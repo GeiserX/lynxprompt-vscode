@@ -60,15 +60,18 @@ jobs:
             echo "Synced engines.vscode: $CURRENT_ENGINE → $EXPECTED"
           fi
 
-      - name: Bump patch version
+      # A version that has no tag yet was set by hand, for a minor or major release
+      - name: Choose the version
         id: version
         run: |
           CURRENT=$(node -p "require('./package.json').version")
-          NEW=$(npx semver "$CURRENT" -i patch)
-          npm version "$NEW" --no-git-tag-version
+          TAGS=$(git ls-remote --refs --tags origin 'v*' | sed 's|.*refs/tags/v||' | sort -V)
+          [ -n "$TAGS" ] || { echo "No tags found" >&2; exit 1; }
+          if grep -qxF "$CURRENT" <<< "$TAGS"; then NEW=$(npx semver "$CURRENT" -i patch); else NEW=$CURRENT; fi
+          npm version "$NEW" --no-git-tag-version --allow-same-version
           echo "version=$NEW" >> "$GITHUB_OUTPUT"
-          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
-          echo "Bumped $CURRENT → $NEW"
+          echo "previous=$(tail -n 1 <<< "$TAGS")" >> "$GITHUB_OUTPUT"
+          echo "Publishing $NEW"
 
       # Commit BEFORE publish so the repo always advances.
       # If publish fails later, the next push bumps to a new version
@@ -140,7 +143,9 @@ jobs:
 
             **Install:** [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=LynxPrompt.lynxprompt) · `ext install LynxPrompt.lynxprompt`
 
-            **Full changelog:** [`v${{ steps.version.outputs.current }}...v${{ steps.version.outputs.version }}`](https://github.com/GeiserX/lynxprompt-vscode/compare/v${{ steps.version.outputs.current }}...v${{ steps.version.outputs.version }})
+            **What changed:** [CHANGELOG.md](https://github.com/GeiserX/lynxprompt-vscode/blob/v${{ steps.version.outputs.version }}/CHANGELOG.md) · [UPGRADING.md](https://github.com/GeiserX/lynxprompt-vscode/blob/v${{ steps.version.outputs.version }}/UPGRADING.md) for a new major version
+
+            **Full changelog:** [`v${{ steps.version.outputs.previous }}...v${{ steps.version.outputs.version }}`](https://github.com/GeiserX/lynxprompt-vscode/compare/v${{ steps.version.outputs.previous }}...v${{ steps.version.outputs.version }})
           files: lynxprompt-${{ steps.version.outputs.version }}.vsix
           generate_release_notes: true
 
