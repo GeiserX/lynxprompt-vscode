@@ -27,9 +27,13 @@ Download a blueprint and let the extension place it in the correct workspace loc
 - `.github/copilot-instructions.md`
 - `.windsurfrules`
 
+A pull writes only inside the workspace folder, also when a path goes through a symbolic link, and never into `.git` or `.github/workflows`. A file that can run commands, such as an MCP config, a settings file or a skill with hooks, is written only after you confirm it.
+
 ### Push Local Configs Back to LynxPrompt
 
 Right-click a supported file or use the command palette to upload local configs as blueprints.
+
+When the file is a symbolic link to one outside the workspace folder, the extension names that file and pushes it only after you confirm.
 
 ### Diff Local vs Cloud
 

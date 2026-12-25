@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { LynxPromptApi } from "./api";
+import { LynxPromptApi, TOKEN_KEY } from "./api";
 import { LinkMapping } from "./types";
 import { RULE_FILE_GLOBS } from "./utils/fileMapping";
 import { BlueprintTreeProvider } from "./views/blueprintTree";
@@ -103,6 +103,23 @@ export async function activate(
   // Status bar
   createStatusBar(context, api);
 
+  // Each server has its own sign-in: load the new server's when the setting changes
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration(async (e) => {
+      if (!e.affectsConfiguration("lynxprompt.apiUrl")) {
+        return;
+      }
+      await api.loadToken();
+      await vscode.commands.executeCommand(
+        "setContext",
+        "lynxprompt.authenticated",
+        api.isAuthenticated
+      );
+      updateStatusBar(api);
+      blueprintTree.refresh();
+    })
+  );
+
   // File watchers
   setupFileWatchers(context, linkMappings, localFilesTree);
 
@@ -141,7 +158,7 @@ function createStatusBar(
   // Update status bar when auth state changes
   context.subscriptions.push(
     context.secrets.onDidChange((e) => {
-      if (e.key === "lynxprompt.token") {
+      if (e.key.startsWith(TOKEN_KEY)) {
         // Reload token state and update
         api.loadToken().then(() => updateStatusBar(api));
       }

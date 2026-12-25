@@ -140,4 +140,6 @@ export interface LinkMapping {
   lastChecksum: string;
   /** The blueprint's content_checksum when this file last matched it */
   remoteChecksum?: string;
+  /** Origin of the server that has the blueprint */
+  server?: string;
 }

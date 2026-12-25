@@ -23,7 +23,7 @@ describe('signIn', () => {
     secrets = createMockSecretStorage();
     api = new LynxPromptApi(secrets as any);
     workspace.getConfiguration.mockReturnValue({
-      get: vi.fn().mockReturnValue('https://lynxprompt.geiser.cloud'),
+      get: vi.fn().mockReturnValue('https://lynxprompt.com'),
       update: vi.fn(),
       has: vi.fn(),
       inspect: vi.fn(),
@@ -54,7 +54,7 @@ describe('signIn', () => {
 
     await signIn(api);
 
-    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token');
+    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token:https://lynxprompt.com');
     expect(commands.executeCommand).toHaveBeenCalledWith(
       'setContext',
       'lynxprompt.authenticated',
@@ -140,5 +140,28 @@ describe('signIn', () => {
 
     // executeCommand should NOT have been called (no setContext, no refresh)
     expect(commands.executeCommand).not.toHaveBeenCalled();
+  });
+
+  it('ends the sign-in it revoked, also when the server changes meanwhile', async () => {
+    await secrets.store('lynxprompt.token:https://lp.example.com', 'own-token');
+    await api.setToken('token');
+    vi.stubGlobal('fetch', vi.fn().mockImplementationOnce(async () => {
+      workspace.getConfiguration.mockReturnValue({
+        get: vi.fn().mockReturnValue('https://lp.example.com'),
+        update: vi.fn(),
+        has: vi.fn(),
+        inspect: vi.fn(),
+      });
+      await api.loadToken();
+      return { ok: true, status: 200, json: async () => ({}) };
+    }));
+    window.showInformationMessage.mockResolvedValueOnce('Sign Out');
+    mockPerformDeviceAuth.mockResolvedValueOnce(false);
+
+    await signIn(api);
+
+    expect(await secrets.get('lynxprompt.token:https://lynxprompt.com')).toBeUndefined();
+    expect(await secrets.get('lynxprompt.token:https://lp.example.com')).toBe('own-token');
+    expect(commands.executeCommand).toHaveBeenCalledWith('setContext', 'lynxprompt.authenticated', true);
   });
 });

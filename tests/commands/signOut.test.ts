@@ -15,7 +15,7 @@ describe('signOut', () => {
     secrets = createMockSecretStorage();
     api = new LynxPromptApi(secrets as any);
     workspace.getConfiguration.mockReturnValue({
-      get: vi.fn().mockReturnValue('https://lynxprompt.geiser.cloud'),
+      get: vi.fn().mockReturnValue('https://lynxprompt.com'),
       update: vi.fn(),
       has: vi.fn(),
       inspect: vi.fn(),
@@ -48,7 +48,7 @@ describe('signOut', () => {
 
     await signOut(api);
 
-    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token');
+    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token:https://lynxprompt.com');
     expect(commands.executeCommand).toHaveBeenCalledWith(
       'setContext',
       'lynxprompt.authenticated',
@@ -68,13 +68,13 @@ describe('signOut', () => {
     await signOut(api);
 
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://lynxprompt.geiser.cloud/api/cli-auth/revoke',
+      'https://lynxprompt.com/api/cli-auth/revoke',
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({ Authorization: 'Bearer token' }),
       })
     );
-    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token');
+    expect(secrets.delete).toHaveBeenCalledWith('lynxprompt.token:https://lynxprompt.com');
   });
 
   it('refreshes blueprints after signing out', async () => {
@@ -101,5 +101,27 @@ describe('signOut', () => {
       { modal: true },
       'Sign Out'
     );
+  });
+
+  it('ends the sign-in it revoked, also when the server changes meanwhile', async () => {
+    await secrets.store('lynxprompt.token:https://lp.example.com', 'own-token');
+    await api.setToken('token');
+    vi.stubGlobal('fetch', vi.fn().mockImplementationOnce(async () => {
+      workspace.getConfiguration.mockReturnValue({
+        get: vi.fn().mockReturnValue('https://lp.example.com'),
+        update: vi.fn(),
+        has: vi.fn(),
+        inspect: vi.fn(),
+      });
+      await api.loadToken();
+      return { ok: true, status: 200, json: async () => ({}) };
+    }));
+    window.showWarningMessage.mockResolvedValueOnce('Sign Out');
+
+    await signOut(api);
+
+    expect(await secrets.get('lynxprompt.token:https://lynxprompt.com')).toBeUndefined();
+    expect(await secrets.get('lynxprompt.token:https://lp.example.com')).toBe('own-token');
+    expect(commands.executeCommand).toHaveBeenCalledWith('setContext', 'lynxprompt.authenticated', true);
   });
 });

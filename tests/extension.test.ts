@@ -33,7 +33,7 @@ describe('extension', () => {
 
     workspace.getConfiguration.mockReturnValue({
       get: vi.fn().mockImplementation((key: string, defaultValue?: unknown) => {
-        if (key === 'apiUrl') return 'https://lynxprompt.geiser.cloud';
+        if (key === 'apiUrl') return 'https://lynxprompt.com';
         if (key === 'showStatusBar') return true;
         if (key === 'watchFileChanges') return true;
         if (key === 'autoDetectConfigFiles') return true;
@@ -149,7 +149,7 @@ describe('extension', () => {
         get: vi.fn().mockImplementation((key: string, defaultValue?: unknown) => {
           if (key === 'showStatusBar') return false;
           if (key === 'watchFileChanges') return true;
-          if (key === 'apiUrl') return 'https://lynxprompt.geiser.cloud';
+          if (key === 'apiUrl') return 'https://lynxprompt.com';
           return defaultValue;
         }),
         update: vi.fn(),
@@ -169,7 +169,7 @@ describe('extension', () => {
         get: vi.fn().mockImplementation((key: string, defaultValue?: unknown) => {
           if (key === 'watchFileChanges') return false;
           if (key === 'showStatusBar') return true;
-          if (key === 'apiUrl') return 'https://lynxprompt.geiser.cloud';
+          if (key === 'apiUrl') return 'https://lynxprompt.com';
           return defaultValue;
         }),
         update: vi.fn(),
@@ -436,13 +436,39 @@ describe('extension', () => {
       // Simulate a secret change for the token key
       // loadToken will return a new token
       context.secrets.get.mockResolvedValue('new-token');
-      secretChangeCallback!({ key: 'lynxprompt.token' });
+      secretChangeCallback!({ key: 'lynxprompt.token:https://lynxprompt.com' });
 
       // Give async operations time to complete
       await new Promise((r) => setTimeout(r, 50));
 
       // Status bar should have been updated
       expect(mockStatusBarItem.text).toBe('$(check) LynxPrompt');
+    });
+
+    it('loads the sign-in of the new server when the URL setting changes', async () => {
+      let url = 'https://lynxprompt.com';
+      workspace.getConfiguration.mockReturnValue({
+        get: vi.fn().mockImplementation((key: string, fallback?: unknown) =>
+          key === 'apiUrl' ? url : fallback
+        ),
+        update: vi.fn(),
+        has: vi.fn(),
+        inspect: vi.fn(),
+      });
+      await context.secrets.store('lynxprompt.token:https://lynxprompt.com', 'my-token');
+      workspace.onDidChangeConfiguration.mockClear();
+      await activate(context as any);
+      expect(mockStatusBarItem.text).toBe('$(check) LynxPrompt');
+
+      const changed = workspace.onDidChangeConfiguration.mock.calls[0][0];
+      commands.executeCommand.mockClear();
+      await changed({ affectsConfiguration: () => false });
+      expect(commands.executeCommand).not.toHaveBeenCalled();
+
+      url = 'https://lp.example.com';
+      await changed({ affectsConfiguration: (s: string) => s === 'lynxprompt.apiUrl' });
+      expect(commands.executeCommand).toHaveBeenCalledWith('setContext', 'lynxprompt.authenticated', false);
+      expect(mockStatusBarItem.text).toBe('$(circle-slash) LynxPrompt');
     });
 
     it('secret change handler ignores non-token keys', async () => {
