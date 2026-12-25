@@ -16,6 +16,8 @@ const saved = { server: at as string | null };
 const context = { ui: { ask: vi.fn(), tell: vi.fn() }, settings: { logins: () => saved }, userAgent: "test/1" } as any;
 const pulled = (more: object = {}) => [{ id: "i1", name: "tidy", kind: "skill", version: 2, targets: ["t"], result: "updated", written: [], removed: [], ...more }] as any;
 const problem = (code: string) => new Problem(code, line`Why ${code}.`);
+const BUTTONS = "Use the buttons of the item in the LynxPrompt view.";
+const WITHOUT_VALUES = "Take the Server's Files goes on without your values. It writes the files of the server over every copy, and asks first with the name of each file that it replaces or deletes.";
 /** What a person picks, by the start of its label, in this order. */
 const picks = (...labels: string[]) => { for (const label of labels) window.showQuickPick.mockImplementationOnce(async (given: any) => (await given).find((p: any) => (p.label ?? p).startsWith(label))); };
 const types = (...texts: (string | undefined)[]) => { for (const text of texts) window.showInputBox.mockResolvedValueOnce(text); };
@@ -161,6 +163,15 @@ describe("where a command works", () => {
     workspace.textDocuments = [bad];
     clicks("Save");
     await expect(pushSome(context, row())).rejects.toThrow("could not be saved");
+    // The links themselves: a pull or push writes that file
+    for (const run of [pullSome, pushSome]) {
+      vi.mocked(run === pullSome ? pull : push).mockClear();
+      const links = document("/p/.lynxprompt/items.json");
+      workspace.textDocuments = [links];
+      await run(context, row());
+      expect(window.showWarningMessage.mock.lastCall![1].detail).toContain("  .lynxprompt/items.json");
+      expect(run === pullSome ? pull : push).not.toHaveBeenCalled();
+    }
     // Too large to look through: every open file counts
     vi.mocked(check).mockImplementation(() => { throw problem("limit_exceeded"); });
     workspace.textDocuments = [code];
@@ -207,7 +218,7 @@ describe("pull", () => {
     vi.mocked(pull).mockRejectedValue(problem("filled"));
     await pullSome(context, row());
     expect(window.showWarningMessage.mock.lastCall!.slice(2)).toEqual(["Take the Server's Files"]);
-    expect(window.showWarningMessage.mock.lastCall![1].detail).toBe("Why filled.\n\nTake the Server's Files asks once more, with the name of every file.");
+    expect(window.showWarningMessage.mock.lastCall![1].detail).toBe(`Why filled.\n\n${WITHOUT_VALUES}`);
     vi.mocked(pull).mockRejectedValue(problem("network"));
     await expect(pullSome(context, row())).rejects.toThrow("Why network.");
   });
@@ -270,10 +281,13 @@ describe("push", () => {
     const done = [{ name: "tidy", version: 4, targets: ["t"], result: "saved" }, { name: "same", version: 1, targets: ["s"], result: "unchanged" }] as any;
     vi.mocked(push).mockResolvedValueOnce({ pushed: done, refused: [problem("conflict")] });
     await pushSome(context, row());
-    expect(window.showWarningMessage.mock.lastCall![0]).toBe("Saved tidy (version 4).\nWhy conflict.");
+    expect(window.showWarningMessage.mock.lastCall![0]).toBe(`Saved tidy (version 4).\nWhy conflict.\n${BUTTONS}`);
     vi.mocked(push).mockRejectedValueOnce(new PushStopped(problem("network"), "t2", done, [problem("filled")]));
     await pushSome(context, row());
-    expect(window.showWarningMessage.mock.lastCall![0]).toBe("Saved tidy (version 4).\nStopped at t2:\nWhy network.\nWhy filled.");
+    expect(window.showWarningMessage.mock.lastCall![0]).toBe("Saved tidy (version 4).\nStopped at t2:\nWhy network.\nWhy filled.\n" + `${BUTTONS}\n${WITHOUT_VALUES}`);
+    vi.mocked(push).mockResolvedValueOnce({ pushed: [], refused: [problem("copies_differ")] });
+    await pushSome(context, row());
+    expect(window.showWarningMessage.mock.lastCall![0]).toBe(`Why copies_differ.\n${BUTTONS}`);
   });
 
   it("has the same way on as a pull", async () => {
@@ -312,6 +326,17 @@ describe("compare", () => {
     expect(text()).toContain("s/a.png: the file on the server is not text. s/z: the file on the server is not text. s/run.sh: only who can execute it differs.");
   });
 
+  it("looks at every copy of a line, so copies that differ never end in no differences", async () => {
+    vi.mocked(diff).mockImplementation(async (_, { what }) => (what!.includes("b") ? [item({ "SKILL.md": "changed" }, { target: "b" })] : []));
+    await compare(context, row({ local: "copies differ", targets: ["a", "b"] }));
+    expect(text()).not.toContain("No differences.");
+    expect(commands.executeCommand.mock.lastCall![2].path).toBe("/p/b/SKILL.md");
+    // A link of version 4 has one place
+    vi.mocked(diff).mockResolvedValue([]);
+    await compare(context, row(null));
+    expect(vi.mocked(diff).mock.lastCall![1].what).toEqual(["t"]);
+  });
+
   it("says that nothing differs", async () => {
     vi.mocked(diff).mockResolvedValue([]);
     await compare(context, undefined);
@@ -326,8 +351,13 @@ it("puts a login one button away, and does not repeat a no", async () => {
   await report(problem("network"));
   expect(window.showErrorMessage).toHaveBeenLastCalledWith("Why network.", "Details");
   await report(problem("conflict"));
-  expect(window.showErrorMessage).toHaveBeenLastCalledWith("Why conflict.\nUse the buttons of the item in the LynxPrompt view.", "Details");
+  expect(window.showErrorMessage).toHaveBeenLastCalledWith(`Why conflict.\n${BUTTONS}`, "Details");
+  await report(problem("filled"));
+  expect(window.showErrorMessage).toHaveBeenLastCalledWith(`Why filled.\n${BUTTONS}\n${WITHOUT_VALUES}`, "Details");
   window.showErrorMessage.mockResolvedValue("Sign In");
-  await report(problem("invalid_credential"));
-  expect(commands.executeCommand).toHaveBeenLastCalledWith("lynxprompt.signIn");
+  for (const code of ["sign_in_required", "invalid_credential", "login_closed", "read_only", "out_of_scope"]) {
+    commands.executeCommand.mockClear();
+    await report(problem(code));
+    expect(commands.executeCommand).toHaveBeenCalledWith("lynxprompt.signIn");
+  }
 });

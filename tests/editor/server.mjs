@@ -31,10 +31,10 @@ const can = {
     if (isPublic) await publicNow(rt, at);
     return { id: item.id, collection: at };
   },
-  async save({ id, files }) {
+  async save({ id, files, deleted = [] }) {
     const { session } = people.me;
     const { version, collectionId } = must(await call(session, "GET", `/items/${id}`));
-    must(await call(session, "POST", `/items/${id}/versions`, { meta: { baseVersion: version, baseCollectionId: collectionId, deleted: [] }, archive: zip(files) }));
+    must(await call(session, "POST", `/items/${id}/versions`, { meta: { baseVersion: version, baseCollectionId: collectionId, deleted }, archive: zip(files) }));
   },
   async read({ id }) {
     const { version, name } = must(await call(people.me.session, "GET", `/items/${id}`));

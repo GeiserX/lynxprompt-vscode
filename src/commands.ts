@@ -1,4 +1,4 @@
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import * as vscode from "vscode";
 import {
   check, count, diff, line, listed, login, logout, openSession, Problem, projectFolder, pull, push, PushStopped, status, visible,
@@ -6,7 +6,7 @@ import {
 } from "lynxprompt/client";
 import { oldServer } from "./before";
 import { agrees, documentOf, log, notify, plain, problemOf, reasons, say } from "./ui";
-import { Row } from "./view";
+import { isAt, Row, TRACKING } from "./view";
 
 // Sign in, pull, push and compare. The shared client decides, checks and asks.
 // This file only finds out what the person means.
@@ -80,13 +80,13 @@ async function folderOf(about: unknown): Promise<string | undefined> {
 
 /** The client reads the disk. An editor can hold something newer, which would be left out, or lost under a pull. */
 async function saved(cwd: string): Promise<boolean> {
-  const open = vscode.workspace.textDocuments.filter((d) => d.isDirty && d.uri.scheme === "file" && d.uri.fsPath.startsWith(cwd + sep));
+  const open = vscode.workspace.textDocuments.filter((d) => d.isDirty && d.uri.scheme === "file" && isAt(d.uri.fsPath, cwd));
   if (!open.length) return true;
   let places = [cwd];
   try {
-    places = check({ cwd }).map((c) => join(cwd, c.target));
+    places = [TRACKING, ...check({ cwd }).map((c) => c.target)].map((place) => join(cwd, place));
   } catch { /* Too many folders to look through: then every open file of the project counts */ }
-  const mine = open.filter((d) => places.some((p) => d.uri.fsPath === p || d.uri.fsPath.startsWith(p + sep)));
+  const mine = open.filter((d) => places.some((place) => isAt(d.uri.fsPath, place)));
   if (!mine.length) return true;
   if (!(await agrees(line`Save the open files first?`, [line`LynxPrompt works with the files on the disk. Not saved yet:`, ...mine.map((d) => line`  ${d.uri.fsPath.slice(cwd.length + 1)}`)], "Save"))) return false;
   for (const document of mine) if (!(await document.save())) throw new Problem("not_saved", line`${document.uri.fsPath} could not be saved. Nothing was changed.`);
@@ -131,12 +131,19 @@ async function namePlace(context: Context, options: PullOptions, { line: why }: 
   if (to?.trim()) await doPull(context, { ...options, to: [to.trim()] }, true);
 }
 const DIFFER = ["conflict", "old_link", "filled"];
+const TAKE = "Take the Server's Files";
+const WITHOUT_VALUES = line`${TAKE} goes on without your values. It writes the files of the server over every copy, and asks first with the name of each file that it replaces or deletes.`;
+/** What to do about problems that a notification can only name. */
+const waysOn = (codes: string[]): Line[] => [
+  ...(codes.some((code) => [...DIFFER, "copies_differ"].includes(code)) ? [line`Use the buttons of the item in the LynxPrompt view.`] : []),
+  ...(codes.includes("filled") ? [WITHOUT_VALUES] : []),
+];
 /** Both sides changed. False when this problem has no way on. */
 async function wayOn(context: Context, options: PullOptions, { code, line: why }: Problem): Promise<boolean> {
   if (!DIFFER.includes(code)) return false;
   log(why);
-  const [see, take, keep] = ["Compare", "Take the Server's Files", "Keep Mine"];
-  const words = line`${take} asks once more, with the name of every file.${code === "filled" ? "" : ` With ${keep}, the next push saves your files on top of the server's.`}`;
+  const [see, take, keep] = ["Compare", TAKE, "Keep Mine"];
+  const words = code === "filled" ? WITHOUT_VALUES : line`${take} asks once more, with the name of every file. With ${keep}, the next push saves your files on top of the server's.`;
   const choice = await vscode.window.showWarningMessage("Your files and the server differ", { modal: true, detail: [reasons(why), words].map(plain).join("\n\n") }, ...(code === "filled" ? [take] : [see, take, keep]));
   if (choice === see) await showDiff(context, options);
   // The client asks again with the name of every file that it replaces
@@ -183,7 +190,7 @@ export async function pullSome(context: Context, about: unknown): Promise<void> 
 
 function sayPushed(context: Context, pushed: Pushed[], refused: Problem[], more: Line[] = []): void {
   const saved = pushed.filter((p) => p.result !== "unchanged").map(nameOf);
-  const text = [...(saved.length ? [line`Saved ${listed(saved)}.`] : more.length || refused.length ? [] : [line`Nothing to push.`]), ...more, ...refused.map((r) => r.line)];
+  const text = [...(saved.length ? [line`Saved ${listed(saved)}.`] : more.length || refused.length ? [] : [line`Nothing to push.`]), ...more, ...refused.map((r) => r.line), ...waysOn(refused.map((r) => r.code))];
   say(context, text.join("\n") as Line, !refused.length && !more.length);
 }
 async function doPush(context: Context, options: PushOptions): Promise<void> {
@@ -281,14 +288,16 @@ async function showDiff(context: Context, { cwd, what }: { cwd: string; what?: s
 export async function compare(context: Context, about: unknown): Promise<void> {
   const cwd = await folderOf(about);
   if (!cwd || !(await saved(cwd))) return;
-  await showDiff(context, { cwd, ...(about instanceof Row && { what: [about.place] }) });
+  await showDiff(context, { cwd, ...(about instanceof Row && { what: about.item?.targets ?? [about.place] }) });
 }
 
+/** A new login is the way on: there is none, it has ended, or it may not do this. */
+const NEW_LOGIN = ["sign_in_required", "invalid_credential", "login_closed", "read_only", "out_of_scope"];
 /** What a command could not do. A login that is missing is one button away. */
 export async function report(error: unknown): Promise<void> {
   const { code, line: why } = problemOf(error);
   // The person said no, and knows it. Or the window closes, which ends every dialog that is open
   if (code === "declined" || (error instanceof Error && error.name === "Canceled")) return;
-  const text = [why, ...(DIFFER.includes(code) ? ["Use the buttons of the item in the LynxPrompt view."] : [])].join("\n") as Line;
-  if (await notify("Error", text, ["sign_in_required", "invalid_credential"].includes(code) ? "Sign In" : undefined)) await vscode.commands.executeCommand("lynxprompt.signIn");
+  const text = [why, ...waysOn([code])].join("\n") as Line;
+  if (await notify("Error", text, NEW_LOGIN.includes(code) ? "Sign In" : undefined)) await vscode.commands.executeCommand("lynxprompt.signIn");
 }

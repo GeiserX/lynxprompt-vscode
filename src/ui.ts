@@ -11,9 +11,25 @@ import { line, Problem, type Context, type Line, type Ui } from "lynxprompt/clie
  */
 export const plain = (text: Line): string => text.replace(/\](?=\()/g, "] ").replace(/\$(?=\()/g, "$ ");
 
-/** A message of the client without its sentences about commands of lynxp: here a person has buttons. The log keeps all of it. */
+/**
+ * A message of the client without its sentences about commands of lynxp: here a
+ * person has buttons. The log keeps all of it. What only makes sense beside such
+ * a sentence goes too: "In that folder:" before it, and "It writes …" after it.
+ */
 export function reasons(text: Line): Line {
-  const left = text.split("\n").map((one) => one.split(/(?<=[.:]) (?=[A-Z])/).filter((sentence) => !/`(lynxp |--)/.test(sentence)).join(" ")).filter(Boolean);
+  const left = text.split("\n").map((one) => {
+    const kept: string[] = [];
+    let isCut = false;
+    // Between sentences, and never inside of a command
+    for (const sentence of one.split(/(?<=[.:]) (?=[A-Z](?:[^`]*`[^`]*`)*[^`]*$)/)) {
+      // "Delete it yourself, or keep it with `lynxp …`" says what to do without the command too
+      const words = /^(?!Then ).*, or /.test(sentence) ? sentence.replace(/ with `lynxp [^`]*`/g, "") : sentence;
+      isCut = /`(lynxp |--)/.test(words) || (isCut && words.startsWith("It "));
+      if (!isCut) kept.push(words);
+      else if (kept.at(-1)?.endsWith(":")) kept.pop();
+    }
+    return kept.join(" ");
+  }).filter(Boolean);
   return (left.length ? left.join("\n") : text) as Line;
 }
 

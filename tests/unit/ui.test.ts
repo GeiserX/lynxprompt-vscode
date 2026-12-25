@@ -68,6 +68,30 @@ it("leaves the commands of lynxp to the log", async () => {
   expect(reasons(line`Run ${"`lynxp login`"}.`)).toBe("Run `lynxp login`.");
 });
 
+/** Texts of the client, with commands as it writes them. */
+const RESET = "To go on without the values, run `lynxp pull i1 --to t --replace`. It writes the files of the server over every copy. When the server no longer has a file that is here, it asks before it deletes that file, and `--yes` agrees to it.";
+const SEND = "To send such a file on purpose, copy it to another place and push it from there.";
+it.each([
+  ["values, at a pull", `tidy was written at t with values of your own. The skill is called neat now, so it needs another folder. To fill them in again, run \`lynxp pull i1 --to t --vars 'NAME=<value>'\`. ${RESET}`,
+    "tidy was written at t with values of your own. The skill is called neat now, so it needs another folder."],
+  ["values, at a push", `t may hold values that were filled in, so nothing from there is sent. ${RESET} ${SEND}`, `t may hold values that were filled in, so nothing from there is sent. ${SEND}`],
+  ["values of another project", `t may hold values that were filled in, so nothing from there is sent. /q/.lynxprompt/items.json names them. In /q: ${RESET} ${SEND}`,
+    `t may hold values that were filled in, so nothing from there is sent. /q/.lynxprompt/items.json names them. ${SEND}`],
+  ["values of version 4", `t may hold values that were filled in, so nothing from there is sent. Version 4 filled some into t. Take them out there, and remove its entry from .lynxprompt/blueprints.yml. ${SEND}`, null],
+  ["a changed file that the new version no longer has", "tidy: changed here and on the server. Here: a.md. Compare with `lynxp diff t`. The new version no longer has a.md, and a changed file is never deleted. Delete it yourself, or keep your files for the next push with `lynxp pull t --keep`.",
+    "tidy: changed here and on the server. Here: a.md. The new version no longer has a.md, and a changed file is never deleted. Delete it yourself, or keep your files for the next push."],
+  ["files that are all gone", "t: every file is gone. That is not taken as a deletion. Get them back with `lynxp pull i1 --to t`, or remove the entry i1 from .lynxprompt/items.json.",
+    "t: every file is gone. That is not taken as a deletion. Get them back, or remove the entry i1 from .lynxprompt/items.json."],
+  ["a link of version 4", "a.md: linked in version 4, and it differs from the server. Compare with `lynxp diff a.md`. Then take the server's files with `lynxp pull a.md --replace`, or keep yours with `lynxp pull a.md --keep`.", "a.md: linked in version 4, and it differs from the server."],
+  ["an older version", "tidy: the server has version 1, and this folder has version 2. The server went back, or somebody changed the tracking file. Compare with `lynxp diff t`. Then `lynxp pull t --keep` links your files to version 1 for the next push, and `lynxp pull i1 --to t --replace` takes the server's files.",
+    "tidy: the server has version 1, and this folder has version 2. The server went back, or somebody changed the tracking file."],
+  ["a new name", "The skill tidy is called neat now, so t is no place for it any more. Nothing was changed. To link it at its new place, run `lynxp pull i1 --to neat --yes`. The files that are here stay.",
+    "The skill tidy is called neat now, so t is no place for it any more. Nothing was changed. The files that are here stay."],
+  ["a name with a point", "x: changed here and on the server. Compare with `lynxp diff 'Dr. No: Notes.md'`. Nothing was changed.", "x: changed here and on the server. Nothing was changed."],
+])("leaves whole sentences about %s", (_, why, left) => {
+  expect(reasons(why as any)).toBe(left ?? why);
+});
+
 it("agrees to nothing when nobody asked for the work", async () => {
   expect(await nobody.ask(line`Go?`, [])).toBe(null);
   expect(workspace.textDocuments).toEqual([]);

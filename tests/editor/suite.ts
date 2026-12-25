@@ -205,6 +205,76 @@ if (PART === "main") {
     put(`${PLACE}/SKILL.md`, SKILL);
   });
 
+  it("asks the server again after a save of a linked file, once for several, and never for other files", async () => {
+    const { id } = await server("item", { files: { "SKILL.md": SKILL.replaceAll("tidy-notes", "saved"), "run.sh": "echo hi\n" } });
+    const place = ".agents/skills/saved";
+    lynxp("pull", id, "--to", place);
+    await vscode.commands.executeCommand("lynxprompt.items.focus");
+    await vscode.commands.executeCommand("lynxprompt.refresh");
+    /** How many requests came until there were none for a second. */
+    const untilQuiet = async (): Promise<number> => {
+      for (let all = 0; ;) {
+        await new Promise((done) => setTimeout(done, 1000));
+        const { length } = await server("seen");
+        if (!length) return all;
+        all += length;
+      }
+    };
+    const asked = async (...paths: string[]): Promise<number> => {
+      const documents = await Promise.all(paths.map((path) => vscode.workspace.openTextDocument(uri(path))));
+      const edit = new vscode.WorkspaceEdit();
+      for (const document of documents) edit.insert(document.uri, new vscode.Position(document.lineCount, 0), "More.\n");
+      await vscode.workspace.applyEdit(edit);
+      await untilQuiet();
+      assert.deepEqual(await Promise.all(documents.map((document) => document.save())), paths.map(() => true));
+      return untilQuiet();
+    };
+    put("src/app.ts", "// Code\n");
+    put("src/more.ts", "// Code\n");
+    assert.equal(await asked("src/app.ts", "src/more.ts"), 0);
+    const one = await asked(`${place}/SKILL.md`);
+    assert.ok(one > 0);
+    assert.equal(await asked(`${place}/SKILL.md`, `${place}/run.sh`), one);
+    lynxp("pull", id, "--to", place, "--replace");
+  });
+
+  it("asks to save an open file of the links first", async () => {
+    const document = await vscode.workspace.openTextDocument(uri(".lynxprompt/items.json"));
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(document.uri, new vscode.Position(document.lineCount, 0), "\n");
+    await vscode.workspace.applyEdit(edit);
+    await run("pull", undefined, (dialog) => {
+      assert.match(dialog.detail, /\.lynxprompt\/items\.json/);
+      return undefined;
+    });
+    assert.equal(document.isDirty, true);
+    await run("pull", undefined, says("Save"), says("Everything"));
+    assert.equal(document.isDirty, false);
+  });
+
+  it("goes on without filled-in values after a question that names what it replaces and deletes", async () => {
+    const files = { "SKILL.md": `${SKILL.replaceAll("tidy-notes", "letter")}Dear [[NAME]]\n`, "old.md": "Old\n" };
+    const { id } = await server("item", { files });
+    const place = ".agents/skills/letter";
+    lynxp("pull", id, "--to", place, "--vars", "NAME=Ana");
+    assert.match(get(`${place}/SKILL.md`), /Dear Ana/);
+    await server("save", { id, files: { "SKILL.md": files["SKILL.md"] }, deleted: ["old.md"] });
+    put(`${place}/SKILL.md`, `${get(`${place}/SKILL.md`)}Mine.\n`);
+    const more = /goes on without your values\. It writes the files of the server over every copy, and asks first with the name of each file that it replaces or deletes\./;
+    await run("push", uri(`${place}/SKILL.md`), (dialog) => {
+      assert.match(dialog.detail, /may hold values that were filled in, so nothing from there is sent\. To send such a file on purpose/);
+      assert.match(dialog.detail, more);
+      assert.doesNotMatch(dialog.detail, /lynxp |--|over every copy\. (When|To)/);
+      return "Take the Server's Files";
+    }, (dialog) => {
+      assert.match(dialog.detail, /replaces files that are here already: \S*letter\/SKILL\.md/);
+      assert.match(dialog.detail, /no longer has \S*letter\/old\.md\. It is deleted here/);
+      return "Yes";
+    });
+    assert.equal(get(`${place}/SKILL.md`), files["SKILL.md"]);
+    assert.equal(has(`${place}/old.md`), false);
+  });
+
   it("asks before it writes files of someone else, and shows their names as text", async () => {
     const name = "[free](command:workbench.action.quit) $(trash)";
     const { id, collection } = await server("item", { who: "other", isPublic: true, name, files: { "SKILL.md": SKILL.replaceAll("tidy-notes", "gift"), "go.sh": "echo go\n" } });
