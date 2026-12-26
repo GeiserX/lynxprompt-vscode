@@ -12,7 +12,7 @@ permissions:
 
 env:
   # The version of LynxPrompt whose client is built in, and whose server the tests in the editor use
-  LYNXPROMPT_REF: 77dc11c5fe66fbeb77690a57c71d16f40ba7c148
+  LYNXPROMPT_REF: b6c24ca3b9cf17ef51b9b0440b5d2ab0bb1a40a3
 
 jobs:
   test:
