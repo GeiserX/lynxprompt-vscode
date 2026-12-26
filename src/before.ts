@@ -11,10 +11,10 @@ const SAID = "lynxprompt.settingsOf0";
 const SETTINGS = ["apiUrl", "autoDetectConfigFiles", "watchFileChanges", "showStatusBar"];
 
 /** What the person set for all of their folders. A value of a workspace never counts. */
-const set = (name: string): unknown => vscode.workspace.getConfiguration("lynxprompt").inspect(name)?.globalValue;
+const settingOf = (name: string): unknown => vscode.workspace.getConfiguration("lynxprompt").inspect(name)?.globalValue;
 /** The server of 0.x, as a proposal for the first sign-in. */
 export const oldServer = (): string | undefined => {
-  const value = set("apiUrl");
+  const value = settingOf("apiUrl");
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 };
 
@@ -44,7 +44,7 @@ export async function tellFrom0(context: vscode.ExtensionContext): Promise<void>
   if (links.length) say.push(line`Links of the old version are not used any more, because they do not say which version a file came from. To link a file again, push it and choose its item: ${listed(links)}.`);
   clear.push(() => workspaceState.update(LINKS, undefined));
 
-  if (!globalState.get(SAID) && SETTINGS.some((name) => set(name) !== undefined)) {
+  if (!globalState.get(SAID) && SETTINGS.some((name) => settingOf(name) !== undefined)) {
     say.push(line`The settings of the old version have no effect any more. The server is chosen when you sign in.`);
     clear.push(() => globalState.update(SAID, true));
   }

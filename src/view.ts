@@ -14,6 +14,9 @@ export const TRACKING = ".lynxprompt/items.json";
 /** Whether a path is a place, or lies in it. */
 export const isAt = (path: string, place: string): boolean => path === place || path.startsWith(place + sep);
 
+/** The open folders that are on a disk. The client works with no other ones. */
+export const openFolders = (): vscode.WorkspaceFolder[] => (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file");
+
 class Folder extends vscode.TreeItem {
   constructor(readonly path: string, name: string) { super(plain(visible(name)), vscode.TreeItemCollapsibleState.Expanded); }
 }
@@ -67,7 +70,7 @@ export class Items implements vscode.TreeDataProvider<vscode.TreeItem> {
   getTreeItem(row: vscode.TreeItem): vscode.TreeItem { return row; }
 
   async getChildren(parent?: vscode.TreeItem): Promise<vscode.TreeItem[]> {
-    const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file");
+    const folders = openFolders();
     if (parent instanceof Folder) return this.rows(parent.path);
     if (this.view) this.view.message = undefined;
     if (folders.length === 1) return this.rows(folders[0].uri.fsPath);

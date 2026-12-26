@@ -2,20 +2,20 @@ import { join } from "node:path";
 import * as vscode from "vscode";
 import {
   check, count, diff, line, listed, login, logout, openSession, Problem, projectFolder, pull, push, PushStopped, status, visible,
-  type Checked, type Context, type ItemDiff, type Line, type Pulled, type PullOptions, type Pushed, type PushOptions,
+  type Checked, type Context, type Line, type Pulled, type PullOptions, type Pushed, type PushOptions,
 } from "lynxprompt/client";
 import { oldServer } from "./before";
 import { agrees, documentOf, log, notify, plain, problemOf, reasons, say } from "./ui";
-import { isAt, Row, TRACKING } from "./view";
+import { isAt, openFolders, Row, TRACKING } from "./view";
 
 // Sign in, pull, push and compare. The shared client decides, checks and asks.
 // This file only finds out what the person means.
 
-type Pick_ = vscode.QuickPickItem & { run?: () => Promise<void> };
-const pickOf = (label: Line, run: () => Promise<void>, description?: Line, detail?: Line): Pick_ =>
+type Choice = vscode.QuickPickItem & { run?: () => Promise<void> };
+const pickOf = (label: Line, run: () => Promise<void>, description?: Line, detail?: Line): Choice =>
   ({ label: plain(label), run, description: description && plain(description), detail: detail && plain(detail) });
-const separator = (label: string): Pick_ => ({ label, kind: vscode.QuickPickItemKind.Separator });
-async function choose(picks: Pick_[] | Promise<Pick_[]>, title: string): Promise<void> {
+const separator = (label: string): Choice => ({ label, kind: vscode.QuickPickItemKind.Separator });
+async function choose(picks: Choice[] | Promise<Choice[]>, title: string): Promise<void> {
   await (await vscode.window.showQuickPick(picks, { title, matchOnDescription: true, matchOnDetail: true }))?.run?.();
 }
 
@@ -72,7 +72,7 @@ export async function signOut(context: Context): Promise<void> {
 /** The project that a command is about, or undefined when the person chose none. */
 async function folderOf(about: unknown): Promise<string | undefined> {
   if (about instanceof Row) return about.folder;
-  const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file");
+  const folders = openFolders();
   if (!folders.length) throw new Problem("no_folder", line`Open a folder first. LynxPrompt works with the files of a project.`);
   const chosen = about instanceof vscode.Uri ? vscode.workspace.getWorkspaceFolder(about) : folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick();
   return chosen && projectFolder(chosen.uri.fsPath);
@@ -80,13 +80,13 @@ async function folderOf(about: unknown): Promise<string | undefined> {
 
 /** The client reads the disk. An editor can hold something newer, which would be left out, or lost under a pull. */
 async function saved(cwd: string): Promise<boolean> {
-  const open = vscode.workspace.textDocuments.filter((d) => d.isDirty && d.uri.scheme === "file" && isAt(d.uri.fsPath, cwd));
-  if (!open.length) return true;
+  const unsaved = vscode.workspace.textDocuments.filter((d) => d.isDirty && d.uri.scheme === "file" && isAt(d.uri.fsPath, cwd));
+  if (!unsaved.length) return true;
   let places = [cwd];
   try {
     places = [TRACKING, ...check({ cwd }).map((c) => c.target)].map((place) => join(cwd, place));
   } catch { /* Too many folders to look through: then every open file of the project counts */ }
-  const mine = open.filter((d) => places.some((place) => isAt(d.uri.fsPath, place)));
+  const mine = unsaved.filter((d) => places.some((place) => isAt(d.uri.fsPath, place)));
   if (!mine.length) return true;
   if (!(await agrees(line`Save the open files first?`, [line`LynxPrompt works with the files on the disk. Not saved yet:`, ...mine.map((d) => line`  ${d.uri.fsPath.slice(cwd.length + 1)}`)], "Save"))) return false;
   for (const document of mine) if (!(await document.save())) throw new Problem("not_saved", line`${document.uri.fsPath} could not be saved. Nothing was changed.`);
@@ -161,7 +161,7 @@ export async function pullSome(context: Context, about: unknown): Promise<void> 
     return;
   }
   const session = await openSession(context);
-  const load = async (): Promise<Pick_[]> => {
+  const load = async (): Promise<Choice[]> => {
     const first = [
       pickOf(line`Everything that is linked here`, () => doPull(context, { cwd }, false)),
       pickOf(line`An address or a share link …`, async () => {
@@ -171,7 +171,7 @@ export async function pullSome(context: Context, about: unknown): Promise<void> 
     ];
     if (!session.token) return [...first, pickOf(line`Sign in to see your library …`, () => signIn(context))];
     try {
-      const [items, collections] = [await session.api.items({}), await session.api.collections()];
+      const [items, collections] = await Promise.all([session.api.items({}), session.api.collections()]);
       const names = new Map(collections.map((c) => [c.id, c.name]));
       return [
         ...first, separator("Items"),
@@ -189,8 +189,8 @@ export async function pullSome(context: Context, about: unknown): Promise<void> 
 // ---- push
 
 function sayPushed(context: Context, pushed: Pushed[], refused: Problem[], more: Line[] = []): void {
-  const saved = pushed.filter((p) => p.result !== "unchanged").map(nameOf);
-  const text = [...(saved.length ? [line`Saved ${listed(saved)}.`] : more.length || refused.length ? [] : [line`Nothing to push.`]), ...more, ...refused.map((r) => r.line), ...waysOn(refused.map((r) => r.code))];
+  const names = pushed.filter((p) => p.result !== "unchanged").map(nameOf);
+  const text = [...(names.length ? [line`Saved ${listed(names)}.`] : more.length || refused.length ? [] : [line`Nothing to push.`]), ...more, ...refused.map((r) => r.line), ...waysOn(refused.map((r) => r.code))];
   say(context, text.join("\n") as Line, !refused.length && !more.length);
 }
 async function doPush(context: Context, options: PushOptions): Promise<void> {
@@ -207,10 +207,11 @@ async function doPush(context: Context, options: PushOptions): Promise<void> {
 async function pushNew(context: Context, cwd: string, { target, kind }: Checked): Promise<void> {
   const session = await openSession(context);
   if (!session.token) return doPush(context, { cwd, what: [target] });
-  const load = async (): Promise<Pick_[]> => {
+  const load = async (): Promise<Choice[]> => {
     try {
-      const collections = (await session.api.collections()).filter((c) => c.mine && !c.public).sort((a, b) => Number(b.personal) - Number(a.personal));
-      const items = (await session.api.items({ kind })).filter((i) => i.mine);
+      const [found, sameKind] = await Promise.all([session.api.collections(), session.api.items({ kind })]);
+      const collections = found.filter((c) => c.mine && !c.public).sort((a, b) => Number(b.personal) - Number(a.personal));
+      const items = sameKind.filter((i) => i.mine);
       return [
         ...collections.map((c) => pickOf(line`New item in ${c.name}`, () => doPush(context, { cwd, what: [target], collection: c.id }))),
         separator("The next version of"),
@@ -260,7 +261,7 @@ async function showDiff(context: Context, { cwd, what }: { cwd: string; what?: s
   const pairs: { title: Line; left: vscode.Uri; right: vscode.Uri }[] = [];
   const hidden: Line[] = [];
   try {
-    for (const { id, target, files, kind, unavailable } of found as ItemDiff[]) {
+    for (const { id, target, files, kind, unavailable } of found) {
       if (unavailable) continue;
       const { item, files: there } = await session.api.version(id);
       for (const { path, state } of files) {
