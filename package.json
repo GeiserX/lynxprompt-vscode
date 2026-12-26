@@ -1,8 +1,9 @@
 {
   "name": "lynxprompt",
   "displayName": "LynxPrompt",
-  "description": "Manage AI IDE configuration files (AGENTS.md, CLAUDE.md, .cursor/rules/, copilot-instructions.md, .windsurfrules) across 30+ AI coding tools with LynxPrompt.",
-  "version": "0.1.93",
+  "description": "Keep the files that steer coding agents on a LynxPrompt server: skills, AGENTS.md, agents and MCP configurations. Sign in, pull, push and compare.",
+  "version": "5.0.0",
+  "private": true,
   "publisher": "lynxprompt",
   "license": "GPL-3.0-or-later",
   "icon": "media/icon.png",
@@ -18,29 +19,21 @@
     "vscode": "^1.125.0"
   },
   "categories": [
-    "Other",
-    "Snippets",
-    "Programming Languages"
+    "Other"
   ],
   "keywords": [
     "ai",
-    "claude",
+    "agents",
+    "agent-skills",
+    "skills",
+    "agents-md",
+    "claude-code",
+    "codex",
     "cursor",
     "copilot",
-    "windsurf",
-    "agents",
-    "prompt",
-    "configuration",
-    "ide"
+    "mcp"
   ],
-  "activationEvents": [
-    "workspaceContains:**/CLAUDE.md",
-    "workspaceContains:**/AGENTS.md",
-    "workspaceContains:**/.cursor/rules",
-    "workspaceContains:**/copilot-instructions.md",
-    "workspaceContains:**/.windsurfrules",
-    "workspaceContains:**/.github/copilot-instructions.md"
-  ],
+  "activationEvents": [],
   "main": "./dist/extension.js",
   "contributes": {
     "viewsContainers": {
@@ -55,202 +48,148 @@
     "views": {
       "lynxprompt": [
         {
-          "id": "lynxprompt.blueprints",
-          "name": "My Blueprints"
-        },
-        {
-          "id": "lynxprompt.localFiles",
-          "name": "Local Config Files"
+          "id": "lynxprompt.items",
+          "name": "Linked Here"
         }
       ]
     },
     "viewsWelcome": [
       {
-        "view": "lynxprompt.blueprints",
-        "contents": "Sign in to LynxPrompt to view your blueprints.\n[Sign In](command:lynxprompt.signIn)",
-        "when": "!lynxprompt.authenticated"
+        "view": "lynxprompt.items",
+        "contents": "Nothing is linked in this folder.\n[Pull an Item](command:lynxprompt.pull)\n[Push a File or Skill](command:lynxprompt.push)",
+        "when": "workspaceFolderCount != 0"
+      },
+      {
+        "view": "lynxprompt.items",
+        "contents": "This machine is not signed in.\n[Sign In](command:lynxprompt.signIn)",
+        "when": "workspaceFolderCount != 0 && !lynxprompt.signedIn"
+      },
+      {
+        "view": "lynxprompt.items",
+        "contents": "LynxPrompt works with the files of a project.\n[Open a Folder](command:vscode.openFolder)",
+        "when": "workspaceFolderCount == 0"
       }
     ],
     "commands": [
       {
         "command": "lynxprompt.signIn",
-        "title": "LynxPrompt: Sign In",
+        "title": "Sign In",
+        "category": "LynxPrompt",
         "icon": "$(sign-in)"
       },
       {
         "command": "lynxprompt.signOut",
-        "title": "LynxPrompt: Sign Out",
+        "title": "Sign Out",
+        "category": "LynxPrompt",
         "icon": "$(sign-out)"
       },
       {
-        "command": "lynxprompt.refreshBlueprints",
-        "title": "LynxPrompt: Refresh Blueprints",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "lynxprompt.refreshLocalFiles",
-        "title": "LynxPrompt: Refresh Local Files",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "lynxprompt.pullBlueprint",
-        "title": "LynxPrompt: Pull Blueprint to Workspace",
+        "command": "lynxprompt.pull",
+        "title": "Pull",
+        "category": "LynxPrompt",
         "icon": "$(cloud-download)"
       },
       {
-        "command": "lynxprompt.pushConfig",
-        "title": "LynxPrompt: Push to LynxPrompt",
+        "command": "lynxprompt.push",
+        "title": "Push",
+        "category": "LynxPrompt",
         "icon": "$(cloud-upload)"
       },
       {
-        "command": "lynxprompt.diffBlueprint",
-        "title": "LynxPrompt: Compare with Cloud",
+        "command": "lynxprompt.compare",
+        "title": "Compare with the Server",
+        "category": "LynxPrompt",
         "icon": "$(diff)"
       },
       {
-        "command": "lynxprompt.generateConfig",
-        "title": "LynxPrompt: Generate Config",
-        "icon": "$(wand)"
-      },
-      {
-        "command": "lynxprompt.convertFormat",
-        "title": "LynxPrompt: Convert Format"
-      },
-      {
-        "command": "lynxprompt.openBlueprint",
-        "title": "LynxPrompt: Open Blueprint in Browser",
-        "icon": "$(link-external)"
+        "command": "lynxprompt.refresh",
+        "title": "Refresh",
+        "category": "LynxPrompt",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
       "view/title": [
         {
-          "command": "lynxprompt.refreshBlueprints",
-          "when": "view == lynxprompt.blueprints && lynxprompt.authenticated",
-          "group": "navigation"
+          "command": "lynxprompt.pull",
+          "when": "view == lynxprompt.items",
+          "group": "navigation@1"
         },
         {
-          "command": "lynxprompt.refreshLocalFiles",
-          "when": "view == lynxprompt.localFiles",
-          "group": "navigation"
+          "command": "lynxprompt.push",
+          "when": "view == lynxprompt.items",
+          "group": "navigation@2"
+        },
+        {
+          "command": "lynxprompt.refresh",
+          "when": "view == lynxprompt.items",
+          "group": "navigation@3"
+        },
+        {
+          "command": "lynxprompt.compare",
+          "when": "view == lynxprompt.items",
+          "group": "1_more@1"
         },
         {
           "command": "lynxprompt.signIn",
-          "when": "view == lynxprompt.blueprints && !lynxprompt.authenticated",
-          "group": "navigation"
+          "when": "view == lynxprompt.items",
+          "group": "2_login@1"
         },
         {
           "command": "lynxprompt.signOut",
-          "when": "view == lynxprompt.blueprints && lynxprompt.authenticated",
-          "group": "navigation"
+          "when": "view == lynxprompt.items && lynxprompt.signedIn",
+          "group": "2_login@2"
         }
       ],
       "view/item/context": [
         {
-          "command": "lynxprompt.pullBlueprint",
-          "when": "view == lynxprompt.blueprints && viewItem == blueprint",
-          "group": "inline"
+          "command": "lynxprompt.compare",
+          "when": "view == lynxprompt.items && viewItem == linked",
+          "group": "inline@1"
         },
         {
-          "command": "lynxprompt.diffBlueprint",
-          "when": "view == lynxprompt.blueprints && viewItem == blueprint",
-          "group": "1_actions@1"
+          "command": "lynxprompt.pull",
+          "when": "view == lynxprompt.items && viewItem == linked",
+          "group": "inline@2"
         },
         {
-          "command": "lynxprompt.openBlueprint",
-          "when": "view == lynxprompt.blueprints && viewItem == blueprint",
-          "group": "1_actions@2"
-        },
-        {
-          "command": "lynxprompt.pushConfig",
-          "when": "view == lynxprompt.localFiles && viewItem == localConfig",
-          "group": "inline"
-        },
-        {
-          "command": "lynxprompt.diffBlueprint",
-          "when": "view == lynxprompt.localFiles && viewItem == localConfigLinked",
-          "group": "1_actions@1"
-        },
-        {
-          "command": "lynxprompt.pushConfig",
-          "when": "view == lynxprompt.localFiles && viewItem == localConfigLinked",
-          "group": "inline"
+          "command": "lynxprompt.push",
+          "when": "view == lynxprompt.items && viewItem == linked",
+          "group": "inline@3"
         }
       ],
       "explorer/context": [
         {
-          "command": "lynxprompt.pushConfig",
-          "when": "lynxprompt.authenticated && resourceFilename =~ /^(CLAUDE\\.md|AGENTS\\.md|\\.windsurfrules|copilot-instructions\\.md)$/",
+          "command": "lynxprompt.push",
+          "when": "resourceScheme == file && resourceFilename =~ /^(AGENTS|CLAUDE|GEMINI|SKILL)\\.md$/",
           "group": "lynxprompt@1"
         }
       ],
       "commandPalette": [
         {
-          "command": "lynxprompt.signIn",
-          "when": "!lynxprompt.authenticated"
-        },
-        {
-          "command": "lynxprompt.signOut",
-          "when": "lynxprompt.authenticated"
-        },
-        {
-          "command": "lynxprompt.pullBlueprint",
-          "when": "lynxprompt.authenticated"
-        },
-        {
-          "command": "lynxprompt.pushConfig",
-          "when": "lynxprompt.authenticated"
-        },
-        {
-          "command": "lynxprompt.diffBlueprint",
-          "when": "lynxprompt.authenticated"
+          "command": "lynxprompt.refresh",
+          "when": "false"
         }
       ]
-    },
-    "configuration": {
-      "title": "LynxPrompt",
-      "properties": {
-        "lynxprompt.apiUrl": {
-          "type": "string",
-          "default": "https://lynxprompt.com",
-          "scope": "application",
-          "description": "Base URL for the LynxPrompt API. Change this in your user settings if you are self-hosting LynxPrompt. It must use https, except for localhost and private network hosts.",
-          "format": "uri"
-        },
-        "lynxprompt.autoDetectConfigFiles": {
-          "type": "boolean",
-          "default": true,
-          "description": "Automatically detect AI configuration files in the workspace."
-        },
-        "lynxprompt.watchFileChanges": {
-          "type": "boolean",
-          "default": true,
-          "description": "Watch for changes to linked AI configuration files and notify when local diverges from cloud."
-        },
-        "lynxprompt.showStatusBar": {
-          "type": "boolean",
-          "default": true,
-          "description": "Show LynxPrompt connection status in the status bar."
-        }
-      }
     }
   },
   "scripts": {
     "vscode:prepublish": "npm run build",
     "build": "node esbuild.js --production",
     "watch": "node esbuild.js --watch",
-    "lint": "eslint src/",
+    "lint": "eslint src/ tests/",
+    "typecheck": "tsc",
     "test": "vitest run",
-    "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "package": "vsce package",
-    "publish": "vsce publish"
+    "test:editor": "node tests/editor/run.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^20.19.43",
+    "@types/node": "^22.10.2",
     "@types/vscode": "1.125.0",
     "@vitest/coverage-v8": "^4.1.12",
+    "@vscode/test-electron": "^4.0.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
@@ -259,7 +198,19 @@
     "vitest": "^4.1.4"
   },
   "overrides": {
-    "@azure/msal-node": "^7.1.0",
     "minimatch": "^11.0.1"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "LynxPrompt reads links to a server from the folder and writes files that coding agents run or follow. It starts when you trust the folder."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "LynxPrompt works with files on a disk."
+    }
   }
 }

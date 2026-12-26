@@ -8,3 +8,5 @@ dist/
 .beads/issues.jsonl
 .beads/interactions.jsonl
 .beads/events.jsonl
+coverage/
+.editor-tests.cjs

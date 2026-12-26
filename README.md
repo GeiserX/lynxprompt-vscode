@@ -5,7 +5,7 @@
 <h1 align="center">LynxPrompt for VS Code</h1>
 
 <p align="center">
-  <strong>Browse, pull, diff, and push AI config files directly from the editor</strong>
+  <strong>Keep the files that steer your coding agents on a LynxPrompt server, from the editor</strong>
 </p>
 
 <p align="center">
@@ -15,46 +15,63 @@
   <a href="https://github.com/GeiserX/lynxprompt-vscode"><img src="https://img.shields.io/github/stars/GeiserX/lynxprompt-vscode?style=flat-square&logo=github" alt="GitHub Stars"></a>
 </p>
 
-The official VS Code extension for [LynxPrompt](https://lynxprompt.com) — a self-hostable platform for managing AI IDE configuration files (`AGENTS.md`, `CLAUDE.md`, `.cursor/rules/`, `copilot-instructions.md`, `.windsurfrules`, and [the other formats LynxPrompt supports](https://github.com/GeiserX/LynxPrompt/blob/main/docs/features.md)).
+This extension connects VS Code to [LynxPrompt](https://github.com/GeiserX/LynxPrompt), a server that you can host yourself. It keeps skills, instructions such as `AGENTS.md`, agents and MCP configurations. The extension does four things: sign in, pull, push and compare.
 
-This extension brings LynxPrompt directly into your editor so you can manage cloud blueprints and local config files without switching to the browser.
+It uses the same client as the command-line tool [`lynxp`](https://github.com/GeiserX/LynxPrompt/tree/main/cli). Both share one login and one list of links, so you can change between them at any time. The extension sends no usage data and calls no AI service.
 
-## Features
+It needs VS Code 1.125 or newer and a LynxPrompt server of version 5. If you used 0.1 before, read [Upgrading](https://github.com/GeiserX/lynxprompt-vscode/blob/main/UPGRADING.md).
 
-- A sidebar with your cloud blueprints grouped by type, and the AI config files found in the workspace with their sync status.
-- Sign in with a device flow in the browser, no token copying.
-- Pull a blueprint and it lands where it was pushed from, or in the file `lynxp pull` writes for its type: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/`, `.github/copilot-instructions.md`, `.mcp.json`, skills in `.claude/skills/`.
-- Push a local rules file back to LynxPrompt from the context menu or the command palette. Tool configs that can hold API keys (`.aider.conf.yml`, `.continue/config.json`) are never offered.
-- Compare a local file with its cloud blueprint in the VS Code diff editor.
-- Generate configs in the LynxPrompt wizard, or convert between formats locally.
-- Get notified when a linked file drifts from the cloud version.
-- Point it at your own LynxPrompt instance with `lynxprompt.apiUrl`.
+## Start
 
-## Quick start
+1. Install the extension from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=LynxPrompt.lynxprompt) or from [Open VSX](https://open-vsx.org/extension/lynxprompt/lynxprompt). You can also run `ext install LynxPrompt.lynxprompt` in Quick Open (`Ctrl+P`, or `Cmd+P` on a Mac).
+2. Run **LynxPrompt: Sign In**. Enter the address of your server, and type the code on the page that opens. On that page you can also choose read-only access or one collection.
+3. Run **LynxPrompt: Push** to save a file or skill, or **LynxPrompt: Pull** to bring one here.
 
-Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=LynxPrompt.lynxprompt), or in Quick Open (`Ctrl+P`) run:
+## Commands
 
-```bash
-ext install LynxPrompt.lynxprompt
-```
+| Command | What it does |
+|---|---|
+| Sign In | Signs in this machine at the server that you choose |
+| Sign Out | Ends the login of this machine, on the server first |
+| Pull | Brings linked files up to date, or installs an item, a collection or a share link |
+| Push | Saves changed files as a new version, or sends something new |
+| Compare with the Server | Opens the diff editor, with the server on the left |
 
-Then run **LynxPrompt: Sign In**. You need VS Code `1.125.0` or later and a LynxPrompt account.
+The LynxPrompt view lists what is linked in your folder and how it stands. Each line has buttons to compare, pull and push, unless the server no longer shows the item. You can also push `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `SKILL.md` from their menu in the Explorer.
 
-## Documentation
+The links are in `.lynxprompt/items.json`. Commit that file to share them with your team. It holds no token.
 
-- [Configuration](https://github.com/GeiserX/lynxprompt-vscode/blob/main/docs/configuration.md): extension settings, self-hosting, requirements
-- [Usage](https://github.com/GeiserX/lynxprompt-vscode/blob/main/docs/usage.md): every feature and command
-- [Development](https://github.com/GeiserX/lynxprompt-vscode/blob/main/docs/development.md): building, packaging and contributing
+## What it asks first
+
+- Files of someone else can run on your machine. The extension lists them and asks before it writes the first one, and again for every new version.
+- It replaces a file that you changed only after a question that names the file.
+- When you and the server both changed an item, nothing is written or sent. You can compare, take the files of the server or keep yours.
+- It asks before it sends text that looks like a password or key.
+
+A message about files that were sent or written has a **Details** button. It opens the full list.
+
+## Where your login is
+
+The login is in the file that `lynxp` uses: `~/.config/lynxprompt/logins.json`, or below `%APPDATA%\lynxprompt` on Windows. Only your user can read it. When you sign out in one of the two, you are signed out in both.
+
+Only you choose the server. A folder that you open cannot change it, and the extension has no settings. Like `lynxp`, it follows the [environment variables](https://github.com/GeiserX/LynxPrompt/tree/main/cli#in-scripts) that VS Code was started with.
+
+The extension does not start in a folder that you have not trusted, or in a virtual workspace.
+
+## What only lynxp does
+
+- Fill in `[[NAME]]` values
+- Work with the files of the agents in your home folder
+- Check files without a login or a network, for example in a CI job
+- Serve your library to an agent over MCP
+
+## More
+
+- [Upgrading from 0.1](https://github.com/GeiserX/lynxprompt-vscode/blob/main/UPGRADING.md)
 - [Changelog](https://github.com/GeiserX/lynxprompt-vscode/blob/main/CHANGELOG.md)
-
-## Related Projects
-
-| Project | Description |
-|---------|-------------|
-| [LynxPrompt](https://github.com/GeiserX/LynxPrompt) | Self-hosted platform for AI IDE/Tools Rules and Commands via WebUI and CLI |
-| [lynxprompt-action](https://github.com/GeiserX/lynxprompt-action) | GitHub Action to sync and validate AI IDE configuration files with LynxPrompt |
-| [lynxprompt-mcp](https://github.com/GeiserX/lynxprompt-mcp) | MCP Server for LynxPrompt AI configuration blueprint management |
-| [homebrew-lynxprompt](https://github.com/GeiserX/homebrew-lynxprompt) | Homebrew tap for LynxPrompt CLI |
+- [Development](https://github.com/GeiserX/lynxprompt-vscode/blob/main/docs/development.md)
+- A [GitHub Action](https://github.com/GeiserX/lynxprompt-action) that checks these files in a repository
+- An [MCP server](https://github.com/GeiserX/lynxprompt-mcp) that gives your library to an agent
 
 ## Useful tools & discounts
 
@@ -68,3 +85,5 @@ More from the same author:
 ## License
 
 [GPL-3.0-or-later](https://github.com/GeiserX/lynxprompt-vscode/blob/main/LICENSE)
+
+The packaged extension contains the client of `lynxp`, which is [AGPL-3.0-or-later](https://github.com/GeiserX/LynxPrompt/blob/main/LICENSE).

@@ -2,7 +2,32 @@
 
 All notable changes to the LynxPrompt VS Code extension will be documented in this file.
 
-## [Unreleased]
+## [5.0.0]
+
+A new extension for LynxPrompt 5. [Upgrading](https://github.com/GeiserX/lynxprompt-vscode/blob/main/UPGRADING.md) lists what to do.
+
+### Added
+
+- The extension shares its login, its links and its rules with `lynxp`.
+- Pull takes a whole collection, the address of an item or a share link.
+- Pull asks before it writes files of someone else, and names each file.
+- When you and the server both changed an item, you can compare, take the files of the server or keep yours.
+- Push checks the server again right before it sends, and never saves on top of a version that you have not seen.
+- One view shows what is linked in the open folders and how it stands.
+
+### Changed
+
+- It needs a LynxPrompt server of version 5 and VS Code 1.125 or newer.
+- You choose the server when you sign in.
+- Sign Out names its server, and says when the server did not confirm the end of the login.
+- The extension does not start in a folder that you have not trusted.
+
+### Removed
+
+- All settings, the status bar item, the file watcher, Generate Config, Convert Format and Open Blueprint.
+- The logins and links of 0.1. The extension says once which files had a link and where to revoke an old login.
+
+## [0.1.93] - 2026-12-25
 
 ### Changed
 

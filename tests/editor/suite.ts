@@ -1,0 +1,372 @@
+import * as assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import { dirname, join } from "node:path";
+import * as vscode from "vscode";
+
+// Runs inside the editor. Only the dialogs are answered by the tests: the
+// extension, the client, the server and the disk are the real ones.
+
+const { PART, CONTROL, PROJECT, LYNXP, LYNXPROMPT_CONFIG_DIR } = process.env as Record<string, string>;
+const tests: [string, () => Promise<void>][] = [];
+const it = (name: string, work: () => Promise<void>) => tests.push([name, work]);
+
+async function server(does: string, more: object = {}): Promise<any> {
+  const answer = await fetch(CONTROL, { method: "POST", body: JSON.stringify({ does, ...more }) });
+  if (!answer.ok) throw new Error(`${does}: ${await answer.text()}`);
+  return answer.json();
+}
+const put = (path: string, text: string) => { fs.mkdirSync(dirname(join(PROJECT, path)), { recursive: true }); fs.writeFileSync(join(PROJECT, path), text); };
+const get = (path: string) => fs.readFileSync(join(PROJECT, path), "utf8");
+const has = (path: string) => fs.existsSync(join(PROJECT, path));
+const uri = (path: string) => vscode.Uri.file(join(PROJECT, path));
+const lynxp = (...args: string[]) => {
+  try {
+    return JSON.parse(execFileSync("node", [LYNXP, ...args, "--json"], { cwd: PROJECT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+  } catch (error) {
+    return JSON.parse((error as { stdout: string }).stdout);
+  }
+};
+
+// ---- dialogs
+
+type Shown = { how: string; text: string; detail: string; choices: string[] };
+/** Every dialog and notification since the last command started. */
+let shown: Shown[] = [];
+/** What the person does with the next dialog that waits for an answer: the start of a choice, a text, or nothing. */
+let answers: ((dialog: Shown) => string | undefined | Promise<string | undefined>)[] = [];
+let opened: string[] = [];
+const says = (choice: string | undefined) => () => choice;
+
+function takeOver(): void {
+  const window = vscode.window as any;
+  const next = async (dialog: Shown) => {
+    shown.push(dialog);
+    const answer = answers.shift();
+    if (!answer) throw new Error(`Nobody expected this dialog: ${JSON.stringify(dialog)}`);
+    return answer(dialog);
+  };
+  for (const kind of ["Information", "Warning", "Error"]) {
+    window[`show${kind}Message`] = async (text: string, ...rest: any[]) => {
+      const options = typeof rest[0] === "object" ? rest.shift() : {};
+      const dialog = { how: options.modal ? "modal" : kind, text, detail: options.detail ?? "", choices: rest };
+      if (options.modal) return next(dialog);
+      shown.push(dialog);
+      return undefined;
+    };
+  }
+  window.showQuickPick = async (given: any, options: any) => {
+    const picks: any[] = await given;
+    const labels = picks.map((p) => (typeof p === "string" ? p : p.label));
+    const answer = await next({ how: "pick", text: options?.title ?? "", detail: "", choices: labels });
+    const at = answer === undefined ? -1 : labels.findIndex((l) => l.startsWith(answer));
+    if (answer !== undefined && at < 0) throw new Error(`${answer} is not in ${labels}`);
+    return at < 0 ? undefined : picks[at];
+  };
+  window.showInputBox = (options: any) => next({ how: "input", text: options.title, detail: options.value ?? "", choices: [] });
+  (vscode.env as any).openExternal = async (page: vscode.Uri) => { opened.push(page.toString(true)); return true; };
+}
+async function run(command: string, about: unknown, ...given: typeof answers): Promise<string> {
+  [shown, answers, opened] = [[], given, []];
+  await vscode.commands.executeCommand(`lynxprompt.${command}`, about);
+  // Errors are shown after the command has ended
+  await new Promise((done) => setTimeout(done, 50));
+  assert.equal(answers.length, 0, `${answers.length} dialogs did not come: ${JSON.stringify(shown, null, 1)}`);
+  for (const { text } of shown.filter((s) => s.how !== "modal" && s.how !== "input")) assert.doesNotMatch(text, /\]\(|\$\(/);
+  return shown.map((s) => `${s.how}: ${s.text}${s.detail && `\n${s.detail}`}`).join("\n");
+}
+
+const SKILL = "---\nname: tidy-notes\ndescription: Tidies notes.\n---\nSteps.\n";
+const PLACE = ".agents/skills/tidy-notes";
+let url: string;
+let skill: string;
+
+// ---- parts
+
+if (PART === "untrusted") it("does nothing in a folder that nobody trusts", async () => {
+  assert.equal(vscode.workspace.isTrusted, false);
+  await assert.rejects(async () => vscode.commands.executeCommand("lynxprompt.refresh"), /not found/);
+  assert.notEqual(vscode.extensions.getExtension("lynxprompt.lynxprompt")?.isActive, true);
+});
+if (PART === "trusted") it("starts in a folder that the person trusts", async () => {
+  await vscode.commands.executeCommand("lynxprompt.refresh");
+  assert.equal(vscode.extensions.getExtension("lynxprompt.lynxprompt")!.isActive, true);
+});
+
+if (PART === "main") {
+  it("asks for a login before it sends anything", async () => {
+    put(`${PLACE}/SKILL.md`, SKILL);
+    put(`${PLACE}/run.sh`, "echo hi\n");
+    assert.match(await run("push", uri(`${PLACE}/SKILL.md`)), /Error: A push needs a login/);
+    assert.deepEqual(shown.at(-1)!.choices, ["Sign In", "Details"]);
+  });
+
+  it("ends a login that the person cancels", async () => {
+    assert.match(await run("signIn", undefined, says(url), says(undefined)), /Warning: Stopped\. Nothing was changed on this machine\./);
+    assert.equal(fs.existsSync(join(LYNXPROMPT_CONFIG_DIR, "logins.json")) && Object.keys(JSON.parse(fs.readFileSync(join(LYNXPROMPT_CONFIG_DIR, "logins.json"), "utf8")).logins).length > 0, false);
+    assert.deepEqual(opened, []);
+  });
+
+  it("signs in, with the server of the person and never the one of the folder", async () => {
+    const text = await run("signIn", undefined, (box) => {
+      assert.equal(box.detail, url);
+      return box.detail;
+    }, async (dialog) => {
+      const id = /cli=([\w-]+)/.exec(dialog.detail)![1];
+      await server("approve", { id, code: /code is (\S+)/.exec(dialog.text)![1] });
+      return "Copy Code and Open Page";
+    });
+    assert.match(text, new RegExp(`Signed in at ${url}\\. This machine may read and write all collections`));
+    assert.match(opened[0], new RegExp(`^${url}/signin\\?cli=`));
+    assert.match(await vscode.env.clipboard.readText(), /^\w{4}-\w{4}$/);
+    // The same login as lynxp
+    assert.equal(lynxp("status").signedIn, true);
+  });
+
+  it("sends a new skill when the person chose where, and leaves the links that lynxp knows", async () => {
+    await run("push", uri(`${PLACE}/SKILL.md`), says(undefined));
+    assert.equal(has(".lynxprompt/items.json"), false);
+    const text = await run("push", uri(`${PLACE}/SKILL.md`), says("New item in Personal"));
+    assert.match(text, /Saved tidy-notes \(version 1\)\.\n.*to the collection Personal on [^\n]*\d\.$/);
+    const { items, clean } = lynxp("status");
+    assert.equal(clean, true);
+    skill = items[0].id;
+    assert.deepEqual((await server("read", { id: skill })).files, { "SKILL.md": SKILL, "run.sh": "echo hi\n" });
+  });
+
+  it("brings a new version here, and sends nothing for it", async () => {
+    await server("save", { id: skill, files: { "SKILL.md": `${SKILL}Two.\n` } });
+    assert.match(await run("pull", undefined, says("Everything")), /Updated tidy-notes \(version 2\)/);
+    assert.equal(get(`${PLACE}/SKILL.md`), `${SKILL}Two.\n`);
+    assert.equal(lynxp("status").clean, true);
+  });
+
+  it("asks to save an open file first", async () => {
+    const document = await vscode.workspace.openTextDocument(uri(`${PLACE}/SKILL.md`));
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(document.uri, new vscode.Position(document.lineCount, 0), "Typed.\n");
+    await vscode.workspace.applyEdit(edit);
+    assert.match(await run("push", document.uri, says(undefined)), /Save the open files first\?[\s\S]*SKILL\.md/);
+    assert.equal((await server("read", { id: skill })).version, 2);
+    assert.match(await run("push", document.uri, says("Save")), /Saved tidy-notes \(version 3\)/);
+    assert.match((await server("read", { id: skill })).files["SKILL.md"], /Typed\.\n$/);
+  });
+
+  it("sends what the question showed, also when the file changes meanwhile", async () => {
+    fs.appendFileSync(join(PROJECT, `${PLACE}/SKILL.md`), "Shown.\n");
+    fs.rmSync(join(PROJECT, `${PLACE}/run.sh`));
+    await run("push", uri(`${PLACE}/SKILL.md`), (dialog) => {
+      assert.match(dialog.detail, /gone from the new version: run\.sh/);
+      fs.appendFileSync(join(PROJECT, `${PLACE}/SKILL.md`), "Later.\n");
+      return "Yes";
+    });
+    const { files, version } = await server("read", { id: skill });
+    assert.equal(version, 4);
+    assert.match(files["SKILL.md"], /Shown\.\n$/);
+    // The rest is still there to send
+    assert.equal(lynxp("status").items[0].local, "changed");
+    await run("push", uri(`${PLACE}/SKILL.md`));
+  });
+
+  it("names every file before it takes the one of the server, and keeps mine when asked", async () => {
+    const mine = `${get(`${PLACE}/SKILL.md`)}Mine.\n`;
+    await server("save", { id: skill, files: { "SKILL.md": `${SKILL}Theirs.\n` } });
+    put(`${PLACE}/SKILL.md`, mine);
+    assert.match(await run("push", uri(`${PLACE}/SKILL.md`), says(undefined)), /changed here and on the server/);
+    // `Take` is no yes yet
+    const text = await run("pull", undefined, says("Everything"));
+    assert.match(text, /Error: .*changed here and on the server/);
+    await run("push", uri(`${PLACE}/SKILL.md`), says("Take the Server's Files"), (dialog) => {
+      assert.match(`${dialog.text}\n${dialog.detail}`, /replaces files that are here already: \.agents\/skills\/tidy-notes\/SKILL\.md/);
+      return undefined;
+    });
+    assert.equal(get(`${PLACE}/SKILL.md`), mine);
+    assert.match(await run("push", uri(`${PLACE}/SKILL.md`), says("Keep Mine")), /next push saves your files/);
+    await run("push", uri(`${PLACE}/SKILL.md`));
+    assert.equal((await server("read", { id: skill })).files["SKILL.md"], mine);
+    await server("save", { id: skill, files: { "SKILL.md": SKILL } });
+    put(`${PLACE}/SKILL.md`, `${mine}More.\n`);
+    await run("push", uri(`${PLACE}/SKILL.md`), says("Take the Server's Files"), says("Yes"));
+    assert.equal(get(`${PLACE}/SKILL.md`), SKILL);
+  });
+
+  it("compares in the editor, with the server on the left", async () => {
+    put(`${PLACE}/SKILL.md`, `${SKILL}Here.\n`);
+    await run("compare", undefined);
+    const input = vscode.window.tabGroups.activeTabGroup.activeTab!.input as vscode.TabInputTextDiff;
+    assert.ok(input instanceof vscode.TabInputTextDiff, String(input));
+    assert.equal(input.modified.fsPath, uri(`${PLACE}/SKILL.md`).fsPath);
+    assert.equal((await vscode.workspace.openTextDocument(input.original)).getText(), SKILL);
+    put(`${PLACE}/notes.md`, "New\n");
+    await run("compare", undefined);
+    assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab!.label, "LynxPrompt: server ↔ here (2 files)");
+    fs.rmSync(join(PROJECT, `${PLACE}/notes.md`));
+    put(`${PLACE}/SKILL.md`, SKILL);
+  });
+
+  it("asks the server again after a save of a linked file, once for several, and never for other files", async () => {
+    const { id } = await server("item", { files: { "SKILL.md": SKILL.replaceAll("tidy-notes", "saved"), "run.sh": "echo hi\n" } });
+    const place = ".agents/skills/saved";
+    lynxp("pull", id, "--to", place);
+    await vscode.commands.executeCommand("lynxprompt.items.focus");
+    await vscode.commands.executeCommand("lynxprompt.refresh");
+    /** How many requests came until there were none for a second. */
+    const untilQuiet = async (): Promise<number> => {
+      for (let all = 0; ;) {
+        await new Promise((done) => setTimeout(done, 1000));
+        const { length } = await server("seen");
+        if (!length) return all;
+        all += length;
+      }
+    };
+    const asked = async (...paths: string[]): Promise<number> => {
+      const documents = await Promise.all(paths.map((path) => vscode.workspace.openTextDocument(uri(path))));
+      const edit = new vscode.WorkspaceEdit();
+      for (const document of documents) edit.insert(document.uri, new vscode.Position(document.lineCount, 0), "More.\n");
+      await vscode.workspace.applyEdit(edit);
+      await untilQuiet();
+      assert.deepEqual(await Promise.all(documents.map((document) => document.save())), paths.map(() => true));
+      return untilQuiet();
+    };
+    put("src/app.ts", "// Code\n");
+    put("src/more.ts", "// Code\n");
+    assert.equal(await asked("src/app.ts", "src/more.ts"), 0);
+    const one = await asked(`${place}/SKILL.md`);
+    assert.ok(one > 0);
+    assert.equal(await asked(`${place}/SKILL.md`, `${place}/run.sh`), one);
+    lynxp("pull", id, "--to", place, "--replace");
+  });
+
+  it("asks to save an open file of the links first", async () => {
+    const document = await vscode.workspace.openTextDocument(uri(".lynxprompt/items.json"));
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(document.uri, new vscode.Position(document.lineCount, 0), "\n");
+    await vscode.workspace.applyEdit(edit);
+    await run("pull", undefined, (dialog) => {
+      assert.match(dialog.detail, /\.lynxprompt\/items\.json/);
+      return undefined;
+    });
+    assert.equal(document.isDirty, true);
+    await run("pull", undefined, says("Save"), says("Everything"));
+    assert.equal(document.isDirty, false);
+  });
+
+  it("goes on without filled-in values after a question that names what it replaces and deletes", async () => {
+    const files = { "SKILL.md": `${SKILL.replaceAll("tidy-notes", "letter")}Dear [[NAME]]\n`, "old.md": "Old\n" };
+    const { id } = await server("item", { files });
+    const place = ".agents/skills/letter";
+    lynxp("pull", id, "--to", place, "--vars", "NAME=Ana");
+    assert.match(get(`${place}/SKILL.md`), /Dear Ana/);
+    await server("save", { id, files: { "SKILL.md": files["SKILL.md"] }, deleted: ["old.md"] });
+    put(`${place}/SKILL.md`, `${get(`${place}/SKILL.md`)}Mine.\n`);
+    const more = /goes on without your values\. It writes the files of the server over every copy, and asks first with the name of each file that it replaces or deletes\./;
+    await run("push", uri(`${place}/SKILL.md`), (dialog) => {
+      assert.match(dialog.detail, /may hold values that were filled in, so nothing from there is sent\. To send such a file on purpose/);
+      assert.match(dialog.detail, more);
+      assert.doesNotMatch(dialog.detail, /lynxp |--|over every copy\. (When|To)/);
+      return "Take the Server's Files";
+    }, (dialog) => {
+      assert.match(dialog.detail, /replaces files that are here already: \S*letter\/SKILL\.md/);
+      assert.match(dialog.detail, /no longer has \S*letter\/old\.md\. It is deleted here/);
+      return "Yes";
+    });
+    assert.equal(get(`${place}/SKILL.md`), files["SKILL.md"]);
+    assert.equal(has(`${place}/old.md`), false);
+  });
+
+  it("asks before it writes files of someone else, and shows their names as text", async () => {
+    const name = "[free](command:workbench.action.quit) $(trash)";
+    const { id, collection } = await server("item", { who: "other", isPublic: true, name, files: { "SKILL.md": SKILL.replaceAll("tidy-notes", "gift"), "go.sh": "echo go\n" } });
+    const address = `${url}/c/${collection}/${id}`;
+    const text = await run("pull", undefined, says("An address"), says(address), (dialog) => {
+      assert.match(dialog.detail, /belongs to someone else/);
+      assert.match(dialog.detail, /go\.sh/);
+      assert.doesNotMatch(dialog.detail, /\]\(|\$\(/);
+      return undefined;
+    });
+    assert.equal(has(".agents/skills/gift"), false, text);
+    assert.match(await run("pull", undefined, says("An address"), says(address), says("Yes")), /Installed \[free\] \(command:workbench\.action\.quit\) \$ \(trash\) \(version 1\)/);
+    assert.equal(get(".agents/skills/gift/go.sh"), "echo go\n");
+  });
+
+  it("shows a long list in an editor, and closes it after the answer", async () => {
+    const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`part-${i}.md`, "x\n"]));
+    const { id, collection } = await server("item", { who: "other", isPublic: true, files: { "SKILL.md": SKILL.replaceAll("tidy-notes", "long"), ...files } });
+    await run("pull", undefined, says("An address"), says(`${url}/c/${collection}/${id}`), (dialog) => {
+      assert.equal(dialog.how, "pick");
+      assert.deepEqual(dialog.choices, ["No, change nothing", "Yes"]);
+      assert.match(vscode.window.activeTextEditor!.document.getText(), /part-39\.md/);
+      return "No";
+    });
+    assert.equal(has(".agents/skills/long"), false);
+    assert.equal(vscode.window.tabGroups.all.flatMap((g) => g.tabs).some((t) => t.label.includes("LynxPrompt asks")), false);
+  });
+
+  it("asks for a place when nobody knows one", async () => {
+    await server("item", { kind: "instructions", files: { "review.md": "Review.\n" } });
+    await run("pull", undefined, says("review.md"), says("Name the Place"), says(".claude/commands/review.md"));
+    assert.equal(get(".claude/commands/review.md"), "Review.\n");
+  });
+
+  it("saves a file without a link on top of an item that the person chooses", async () => {
+    const { id } = await server("item", { kind: "instructions", files: { "AGENTS.md": "Old.\n" } });
+    put("AGENTS.md", "New.\n");
+    await run("push", uri("AGENTS.md"), says("AGENTS.md"), (dialog) => {
+      assert.match(dialog.detail, /never had version 1/);
+      return "Yes";
+    });
+    assert.deepEqual(await server("read", { id }), { version: 2, name: "AGENTS.md", files: { "AGENTS.md": "New.\n" } });
+  });
+
+  it("takes over a link of version 4 after one question", async () => {
+    const { id } = await server("item", { kind: "instructions", files: { "CLAUDE.md": "Four.\n" } });
+    put("CLAUDE.md", "Four.\n");
+    const yml = `version: "1"\nblueprints:\n  - id: bp_${id}\n    file: CLAUDE.md\n    checksum: "${createHash("sha256").update("Four.").digest("hex").slice(0, 16)}"\n`;
+    put(".lynxprompt/blueprints.yml", yml);
+    await server("save", { id, files: { "CLAUDE.md": "Five.\n" } });
+    put("CLAUDE.md", "Four, edited.\n");
+    // Changed on both sides: the old link writes nothing by itself
+    await run("push", uri("CLAUDE.md"), says(undefined));
+    assert.equal((await server("read", { id })).files["CLAUDE.md"], "Five.\n");
+    put("CLAUDE.md", "Four.\n");
+    await run("pull", undefined, says("Everything"), (dialog) => {
+      assert.match(dialog.detail, /linked by version 4/);
+      return "Yes";
+    });
+    assert.equal(get("CLAUDE.md"), "Five.\n");
+    assert.equal(get(".lynxprompt/blueprints.yml"), yml);
+  });
+
+  it("names the server at sign-out, and says when the end is not confirmed", async () => {
+    await run("signOut", undefined, (dialog) => {
+      assert.equal(dialog.text, `Sign out of ${url}?`);
+      return undefined;
+    });
+    assert.equal(lynxp("status").signedIn, true);
+    await server("cut", { method: "DELETE" });
+    const text = await run("signOut", undefined, says("Sign Out"), says("Forget It on This Machine"));
+    await server("cut");
+    assert.match(text, new RegExp(`Warning: The login for ${url} is forgotten on this machine, but the server did not confirm that it ended\\. It may still work\\. Revoke it at ${url}/settings\\.`));
+    assert.equal(lynxp("status").signedIn, false);
+  });
+}
+
+async function all(): Promise<void> {
+  if (PART === "main") {
+    takeOver();
+    await vscode.extensions.getExtension("lynxprompt.lynxprompt")!.activate();
+    ({ url } = await server("about"));
+  }
+  for (const [name, work] of tests) {
+    try {
+      await work();
+      console.log(`  ok   ${name}`);
+    } catch (error) {
+      console.log(`  FAIL ${name}\n${(error as Error).stack}\n${JSON.stringify(shown, null, 1)}`);
+      // Each one goes on from where the one before it ended
+      throw new Error(`Stopped at: ${name}`, { cause: error });
+    }
+  }
+}
+export { all as run };

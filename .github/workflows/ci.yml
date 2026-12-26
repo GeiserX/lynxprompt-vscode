@@ -10,9 +10,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # The version of LynxPrompt whose client is built in, and whose server the tests in the editor use
+  LYNXPROMPT_REF: 90e1a929d1800c5cc60e41d7080bc2293620c942
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
@@ -20,23 +25,44 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Checkout LynxPrompt
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: GeiserX/LynxPrompt
+          ref: ${{ env.LYNXPROMPT_REF }}
+          path: .lynxprompt-server
+          persist-credentials: false
+
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            .lynxprompt-server/package-lock.json
+            .lynxprompt-server/cli/package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
+      # Until lynxprompt 5 is on npm. Then it is a dependency like the others
+      - name: Install the client
+        run: |
+          (cd .lynxprompt-server/cli && npm ci && npm run build && npm pack --pack-destination "$RUNNER_TEMP")
+          npm install --no-save "$RUNNER_TEMP"/lynxprompt-*.tgz
+
       - name: Lint
         run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
 
       - name: Build
         run: npm run build
 
       - name: Test
-        run: npm run test -- --coverage
+        run: npm run test:coverage
 
       - name: Upload coverage
         if: always()
@@ -45,3 +71,19 @@ jobs:
           files: coverage/lcov.info
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
+
+      # npm 11, because the npm 10 of Node 22 does not take the lockfile of the server
+      - name: Install the server
+        working-directory: .lynxprompt-server
+        run: |
+          npx --yes npm@11 ci
+          npx prisma generate --config=prisma/prisma.config.ts
+          bash .github/scripts/start-postgres.sh
+        env:
+          DATABASE_URL: postgresql://mock:mock@localhost:5432/mock
+
+      - name: Test in the editor, with the real server
+        run: xvfb-run -a npm run test:editor
+        env:
+          LYNXPROMPT_SERVER: .lynxprompt-server
+          MIGRATE_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
