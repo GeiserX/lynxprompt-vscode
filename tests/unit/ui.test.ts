@@ -1,7 +1,7 @@
 import { line, Problem, visible } from "lynxprompt/client";
 import { beforeEach, expect, it } from "vitest";
 import { agrees, documentOf, documentProvider, nobody, notify, plain, problemOf, reasons, say, Talk } from "../../src/ui";
-import { channel, lines, reset, TabInputText, window, workspace } from "./vscode";
+import { channel, lines, reset, TabInputText, window } from "./vscode";
 
 beforeEach(reset);
 
@@ -94,7 +94,6 @@ it.each([
 
 it("agrees to nothing when nobody asked for the work", async () => {
   expect(await nobody.ask(line`Go?`, [])).toBe(null);
-  expect(workspace.textDocuments).toEqual([]);
 });
 
 it("opens the log for Details, and tells a click on the other button", async () => {

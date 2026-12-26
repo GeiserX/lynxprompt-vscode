@@ -34,12 +34,13 @@ export const registered = new Map<string, (...args: any[]) => any>();
 export const commands = { executeCommand: nothing(), registerCommand: vi.fn((name: string, work: any) => { registered.set(name, work); }) };
 export const settings: Record<string, { globalValue?: unknown; workspaceValue?: unknown }> = {};
 export const saves: ((document: { uri: Uri }) => void)[] = [];
+export const folderChanges: (() => void)[] = [];
 export const workspace = {
   workspaceFolders: undefined as { name: string; uri: Uri }[] | undefined,
   textDocuments: [] as { isDirty: boolean; uri: Uri; save: () => Promise<boolean> }[],
   getConfiguration: () => ({ inspect: (name: string) => settings[name] }),
   getWorkspaceFolder: (uri: Uri) => workspace.workspaceFolders?.find((f) => uri.path.startsWith(f.uri.path)),
-  registerTextDocumentContentProvider: vi.fn(), onDidSaveTextDocument: (l: (document: { uri: Uri }) => void) => { saves.push(l); }, onDidChangeWorkspaceFolders: vi.fn(),
+  registerTextDocumentContentProvider: vi.fn(), onDidSaveTextDocument: (l: (document: { uri: Uri }) => void) => { saves.push(l); }, onDidChangeWorkspaceFolders: (l: () => void) => { folderChanges.push(l); },
 };
 export const env = { clipboard: { writeText: nothing() }, openExternal: vi.fn(async () => true) };
 

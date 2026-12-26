@@ -4,7 +4,7 @@ import * as commands from "../../src/commands";
 import { activate } from "../../src/extension";
 import { Talk } from "../../src/ui";
 import { Items } from "../../src/view";
-import { registered, reset, saves, Uri, window } from "./vscode";
+import { folderChanges, registered, reset, saves, Uri, window } from "./vscode";
 
 vi.mock("../../src/commands", () => ({ signIn: vi.fn(), signOut: vi.fn(), pullSome: vi.fn(), pushSome: vi.fn(), compare: vi.fn(), report: vi.fn() }));
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
@@ -59,6 +59,14 @@ it("looks again after a save, only when the view is open and the file is on the 
   view.visible = true;
   saves.at(-1)!({ uri: Uri.file("/p/AGENTS.md") });
   expect(onSaved.mock.calls).toEqual([["/p/AGENTS.md"]]);
+});
+
+it("looks again when the open folders change", () => {
+  const { treeDataProvider } = (window.createTreeView.mock.lastCall as any)[1];
+  const looked = vi.fn();
+  treeDataProvider.onDidChangeTreeData(looked);
+  folderChanges.at(-1)!();
+  expect(looked).toHaveBeenCalledOnce();
 });
 
 it("reports a failure and is ready for the next command", async () => {

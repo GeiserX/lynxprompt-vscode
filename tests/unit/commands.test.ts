@@ -72,6 +72,13 @@ describe("sign in", () => {
     expect(env.clipboard.writeText).toHaveBeenCalledWith("ABCD-EFGH");
   });
 
+  it("says what a login may do that the person made smaller in the browser", async () => {
+    vi.mocked(login).mockResolvedValue({ ...done, role: "read", collectionId: "c1" });
+    types(at);
+    await signIn(context);
+    expect(text()).toContain("This machine may read one collection until 2027-01-05.");
+  });
+
   it.each(["the dialog", "the progress"])("stops when the person cancels %s", async (where) => {
     vi.mocked(login).mockImplementation((_, options) => new Promise((_done, fail) => {
       options!.signal!.addEventListener("abort", () => fail(problem("stopped")));

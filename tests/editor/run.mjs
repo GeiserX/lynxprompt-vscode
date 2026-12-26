@@ -23,7 +23,8 @@ await build({ entryPoints: [join(here, "server.mjs")], outfile: serverFile, bund
 const suite = join(extension, ".editor-tests.cjs");
 await build({ entryPoints: [join(here, "suite.ts")], outfile: suite, bundle: true, platform: "node", format: "cjs", external: ["vscode"], logLevel: "error" });
 
-const version = /\d+\.\d+\.\d+/.exec(JSON.parse(fs.readFileSync(join(here, "../../package.json"), "utf8")).engines.vscode)[0];
+const manifest = JSON.parse(fs.readFileSync(join(extension, "package.json"), "utf8"));
+const version = /\d+\.\d+\.\d+/.exec(manifest.engines.vscode)[0];
 const [program, server] = await Promise.all([downloadAndUnzipVSCode(process.env.VSCODE_VERSION ?? version), new Promise((done, fail) => {
   const child = fork(serverFile, { cwd: checkout, stdio: ["ignore", "inherit", "inherit", "ipc"] });
   child.once("message", ({ control }) => done({ child, control }));
@@ -55,7 +56,7 @@ function editor(part, paths, more) {
     project, "--no-sandbox", "--disable-gpu", "--disable-updates", "--skip-welcome", "--skip-release-notes", "--password-store=basic",
     `--user-data-dir=${data}`, `--extensions-dir=${join(data, "extensions")}`, ...paths.map((path) => `--extensionDevelopmentPath=${path}`), ...more,
   ];
-  const env = { ...clean, HOME: join(data, "home"), USERPROFILE: join(data, "home"), LYNXPROMPT_CONFIG_DIR: join(data, "config"), PART: part, CONTROL: server.control, LOGS: join(data, "logs"), PROJECT: project, LYNXP: join(here, "../../node_modules/lynxprompt/dist/index.js") };
+  const env = { ...clean, HOME: join(data, "home"), USERPROFILE: join(data, "home"), LYNXPROMPT_CONFIG_DIR: join(data, "config"), PART: part, CONTROL: server.control, LOGS: join(data, "logs"), PROJECT: project, LYNXP: join(extension, "node_modules/lynxprompt/dist/index.js") };
   // One part takes 20 seconds. An editor that waits for a person would wait for ever
   const child = spawn(program, args, { stdio: "inherit", env, timeout: 90_000, killSignal: "SIGKILL" });
   return new Promise((done) => child.once("exit", done));
@@ -63,7 +64,6 @@ function editor(part, paths, more) {
 const inEditor = (part, path, more) => editor(part, [path], [`--extensionTestsPath=${join(path, ".editor-tests.cjs")}`, ...more]).then((code) => { if (code !== 0) throw new Error(`the editor ended with ${code}`); });
 const TRUST = "--disable-workspace-trust";
 
-const manifest = JSON.parse(fs.readFileSync(join(here, "../../package.json"), "utf8"));
 function small(id, name, version, main) {
   write(join(base, id, "package.json"), { name, publisher: manifest.publisher, engines: manifest.engines, version, main: "main.js", activationEvents: ["*"], capabilities: { untrustedWorkspaces: { supported: true } } });
   write(join(base, id, "main.js"), `const vscode = require("vscode");\n${main}`);
@@ -77,7 +77,7 @@ const parts = {
   /** With the packed extension, installed: the editor never disables one that is under development. */
   async untrusted() {
     const vsix = process.env.VSIX ?? join(base, "lynxprompt.vsix");
-    if (!process.env.VSIX) execFileSync(process.execPath, [join(here, "../../node_modules/@vscode/vsce/vsce"), "package", "--out", vsix], { cwd: extension, stdio: "ignore" });
+    if (!process.env.VSIX) execFileSync(process.execPath, [join(extension, "node_modules/@vscode/vsce/vsce"), "package", "--out", vsix], { cwd: extension, stdio: "ignore" });
     const [cli, ...args] = resolveCliArgsFromVSCodeExecutablePath(program);
     execFileSync(cli, [...args.filter((a) => !/^--(extensions|user-data)-dir/.test(a)), "--no-sandbox", `--user-data-dir=${data}`, `--extensions-dir=${join(data, "extensions")}`, "--install-extension", vsix], { stdio: "ignore", env: clean, shell: process.platform === "win32" });
     const tests = small("tests", "tests", "1.0.0", "");
