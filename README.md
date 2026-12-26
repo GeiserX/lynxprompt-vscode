@@ -33,7 +33,7 @@ It needs VS Code 1.125 or newer and a LynxPrompt server of version 5. If you use
 |---|---|
 | Sign In | Signs in this machine at the server that you choose |
 | Sign Out | Ends the login of this machine, on the server first |
-| Pull | Brings linked files up to date, or installs an item, a collection or a share link |
+| Pull | Brings linked files up to date, or installs an item, a collection or a read link |
 | Push | Saves changed files as a new version, or sends something new |
 | Compare with the Server | Opens the diff editor, with the server on the left |
 
@@ -45,7 +45,7 @@ The links are in `.lynxprompt/items.json`. Commit that file to share them with y
 
 - Files of someone else can run on your machine. The extension lists them and asks before it writes the first one, and again for every new version.
 - It replaces a file that you changed only after a question that names the file.
-- When you and the server both changed an item, nothing is written or sent. You can compare, take the files of the server or keep yours.
+- When you and the server both changed an item, nothing is written or sent. You can compare, take the files of the server, or keep yours. If you keep yours, the extension still takes the files that only the server changed.
 - It asks before it sends text that looks like a password or key.
 
 A message about files that were sent or written has a **Details** button. It opens the full list.

@@ -182,13 +182,75 @@ if (PART === "main") {
       return undefined;
     });
     assert.equal(get(`${PLACE}/SKILL.md`), mine);
-    assert.match(await run("push", uri(`${PLACE}/SKILL.md`), says("Keep Mine")), /next push saves your files/);
+    assert.match(await run("push", uri(`${PLACE}/SKILL.md`), says("Keep Mine")), /Kept your changes to tidy-notes \(version \d+\)\. The next push saves them\.\nLeft as they are here: \S+SKILL\.md\.\nChanged on the server too: \S+SKILL\.md\. The next push replaces what the server has there\.$/m);
     await run("push", uri(`${PLACE}/SKILL.md`));
     assert.equal((await server("read", { id: skill })).files["SKILL.md"], mine);
     await server("save", { id: skill, files: { "SKILL.md": SKILL } });
     put(`${PLACE}/SKILL.md`, `${mine}More.\n`);
     await run("push", uri(`${PLACE}/SKILL.md`), says("Take the Server's Files"), says("Yes"));
     assert.equal(get(`${PLACE}/SKILL.md`), SKILL);
+  });
+
+  it("keeps what the person changed, and takes the rest from the server", async () => {
+    const own = SKILL.replaceAll("tidy-notes", "both");
+    const { id } = await server("item", { files: { "SKILL.md": own, "mine.md": "1\n", "theirs.md": "1\n", "old.md": "1\n" } });
+    const place = ".agents/skills/both";
+    lynxp("pull", id, "--to", place);
+    await server("save", { id, files: { "theirs.md": "2\n" }, deleted: ["old.md"] });
+    put(`${place}/mine.md`, "Mine\n");
+    const keep = (answer: string | undefined) => run("push", uri(`${place}/SKILL.md`), says("Keep Mine"), (dialog) => {
+      assert.match(dialog.detail, /no longer has \S*both\/old\.md\. It is deleted here/);
+      assert.match(dialog.detail, /theirs\.md/);
+      return answer;
+    });
+    await keep(undefined);
+    assert.deepEqual([get(`${place}/theirs.md`), has(`${place}/old.md`), get(`${place}/mine.md`)], ["1\n", true, "Mine\n"]);
+    const text = await keep("Yes");
+    assert.match(text, /The next push saves them\. Files taken from the server: \S*theirs\.md\. Deleted, because the server no longer has them: \S*old\.md\.\nLeft as they are here: \S*mine\.md\.$/m);
+    assert.deepEqual([get(`${place}/theirs.md`), has(`${place}/old.md`), get(`${place}/mine.md`)], ["2\n", false, "Mine\n"]);
+    await run("push", uri(`${place}/SKILL.md`));
+    assert.deepEqual((await server("read", { id })).files, { "SKILL.md": own, "mine.md": "Mine\n", "theirs.md": "2\n" });
+  });
+
+  it("goes on after Keep Mine when the skill has another name on the server", async () => {
+    const own = SKILL.replaceAll("tidy-notes", "first");
+    const { id } = await server("item", { files: { "SKILL.md": own, "mine.md": "1\n" } });
+    const [place, next] = [".agents/skills/first", ".agents/skills/second"];
+    lynxp("pull", id, "--to", place);
+    await server("save", { id, files: { "SKILL.md": own.replaceAll("first", "second") } });
+    put(`${place}/mine.md`, "Mine\n");
+    await run("push", uri(`${place}/SKILL.md`), says("Keep Mine"), (dialog) => {
+      assert.match(dialog.detail, /is called second now/);
+      assert.doesNotMatch(dialog.detail, /lynxp /);
+      return "Name the Place";
+    }, says(next), (dialog) => {
+      assert.match(dialog.detail, /its link moves from \S*first to \S*second\. The files at \S*first stay as they are/);
+      return "Yes";
+    });
+    assert.deepEqual([get(`${place}/mine.md`), get(`${next}/mine.md`)], ["Mine\n", "1\n"]);
+    fs.rmSync(join(PROJECT, place), { recursive: true });
+  });
+
+  it("gets files back that are all gone, also from a server that went back", async () => {
+    const own = SKILL.replaceAll("tidy-notes", "gone");
+    const { id } = await server("item", { files: { "SKILL.md": own } });
+    const place = ".agents/skills/gone";
+    lynxp("pull", id, "--to", place);
+    const lose = () => fs.rmSync(join(PROJECT, place), { recursive: true });
+    lose();
+    assert.match(await run("push", undefined, says(place), says("Get Them Back")), /every file is gone[^`]*$/m);
+    assert.equal(get(`${place}/SKILL.md`), own);
+    // The version of this folder is one that the server has lost
+    const links = JSON.parse(get(".lynxprompt/items.json"));
+    links.items.find((i: { id: string }) => i.id === id).version = 10;
+    put(".lynxprompt/items.json", JSON.stringify(links));
+    lose();
+    await run("push", undefined, says(place), says("Keep Mine"), (dialog) => {
+      assert.match(dialog.detail, /nothing to keep\.$/);
+      return "Get Them Back";
+    });
+    assert.equal(get(`${place}/SKILL.md`), own);
+    assert.equal(lynxp("status").clean, true);
   });
 
   it("compares in the editor, with the server on the left", async () => {

@@ -15,7 +15,7 @@ const api = { items: vi.fn(), collections: vi.fn(), version: vi.fn(), connection
 const saved = { server: at as string | null };
 const context = { ui: { ask: vi.fn(), tell: vi.fn() }, settings: { logins: () => saved }, userAgent: "test/1" } as any;
 const pulled = (more: object = {}) => [{ id: "i1", name: "tidy", kind: "skill", version: 2, targets: ["t"], result: "updated", written: [], removed: [], ...more }] as any;
-const problem = (code: string) => new Problem(code, line`Why ${code}.`);
+const problem = (code: string, more = "") => new Problem(code, line`Why ${code}.${more}`);
 const BUTTONS = "Use the buttons of the item in the LynxPrompt view.";
 const WITHOUT_VALUES = "Take the Server's Files goes on without your values. It writes the files of the server over every copy, and asks first with the name of each file that it replaces or deletes.";
 /** What a person picks, by the start of its label, in this order. */
@@ -31,6 +31,7 @@ beforeEach(() => {
   for (const one of [check, diff, login, logout, openSession, pull, push, status, api.items, api.collections, api.version]) vi.mocked(one as any).mockReset();
   vi.mocked(projectFolder).mockReset().mockImplementation((path) => path);
   vi.mocked(openSession).mockResolvedValue({ origin: at, token: "x", from: "settings", api } as any);
+  vi.mocked(status).mockResolvedValue({ items: [{ id: "i1", targets: ["t"] }], old: [] } as any);
   api.items.mockResolvedValue([]);
   api.collections.mockResolvedValue([]);
   saved.server = at;
@@ -192,12 +193,12 @@ describe("pull", () => {
   it("offers the library, whole collections and an address", async () => {
     api.items.mockResolvedValue([{ id: "i1", name: "$(x) tidy", kind: "skill", collectionId: "c1", description: null }, { id: "i2", name: "b", kind: "mcp", collectionId: "c9", description: "B" }]);
     api.collections.mockResolvedValue([{ id: "c1", name: "Work" }]);
-    vi.mocked(pull).mockResolvedValue([...pulled(), ...pulled({ result: "installed" }), ...pulled({ result: "kept" }), ...pulled({ result: "unchanged" }), ...pulled({ result: "unchanged" })]);
+    vi.mocked(pull).mockResolvedValue([...pulled(), ...pulled({ result: "installed" }), ...pulled({ result: "unchanged" }), ...pulled({ result: "unchanged" })]);
     picks("Everything", "$ (x) tidy", "Work", "An address", "An address");
     types(" https://a.example/c/1/2 ", "");
     for (let i = 0; i < 5; i++) await pullSome(context, undefined);
     expect(vi.mocked(pull).mock.calls.map(([, o]) => o)).toEqual([{ cwd: "/p" }, { cwd: "/p", what: ["i1"] }, { cwd: "/p", what: ["c1"] }, { cwd: "/p", what: ["https://a.example/c/1/2"] }]);
-    expect(text()).toContain("Installed tidy (version 2). Updated tidy (version 2). The next push saves your files on top of tidy (version 2). 2 items are up to date.");
+    expect(text()).toContain("Installed tidy (version 2). Updated tidy (version 2). 2 items are up to date.");
     expect(api.connection.close).toHaveBeenCalled();
   });
 
@@ -214,7 +215,70 @@ describe("pull", () => {
     clicks(button);
     await pullSome(context, row());
     expect(vi.mocked(pull).mock.calls.map(([, o]) => o)).toEqual([{ cwd: "/p", what: ["t"] }, { cwd: "/p", what: ["t"], ...more }]);
+    expect(text()).toContain("Keep Mine leaves every file that you changed, added or deleted as it is, and takes the other changes from the server. The next push saves yours on top of them.");
     expect(text()).toContain("Nothing was changed.");
+  });
+
+  it("says what was kept, and names what came from the server and what went", async () => {
+    vi.mocked(pull).mockResolvedValue(pulled({ result: "kept" }));
+    await pullSome(context, row());
+    expect(window.showInformationMessage.mock.lastCall![0]).toBe("Kept your changes to tidy (version 2). The next push saves them.");
+    vi.mocked(pull).mockResolvedValue([...pulled(), ...pulled({ result: "kept", written: ["t/a.md", "t/b.md"], removed: ["t/c.md"] })]);
+    await pullSome(context, row());
+    expect(window.showInformationMessage.mock.lastCall![0]).toBe("Updated tidy (version 2). Kept your changes to tidy (version 2). The next push saves them. Files taken from the server: t/a.md, t/b.md. Deleted, because the server no longer has them: t/c.md.");
+  });
+
+  it("offers to compare and to keep only what is linked, and does both at the places of the link", async () => {
+    vi.mocked(diff).mockResolvedValue([]);
+    vi.mocked(pull).mockRejectedValue(problem("conflict"));
+    const address = "https://a.example/c/1/i1";
+    const ask = async (what: string) => {
+      picks("An address");
+      types(what);
+      await pullSome(context, undefined);
+      return window.showWarningMessage.mock.lastCall!;
+    };
+    clicks("Compare");
+    expect((await ask(address)).slice(2)).toEqual(["Compare", "Take the Server's Files", "Keep Mine"]);
+    expect(diff).toHaveBeenCalledWith(context, { cwd: "/p", what: ["t"] });
+    const [, options, ...buttons] = await ask("https://a.example/c/1/i2");
+    expect(buttons).toEqual(["Take the Server's Files"]);
+    expect(options.detail).toBe("Why conflict.\n\nTake the Server's Files asks once more, with the name of every file.");
+    // A link of version 4 is not in the list, and the client says that it can be kept
+    vi.mocked(pull).mockRejectedValue(problem("old_link", " Or keep yours with `lynxp pull CLAUDE.md --keep`."));
+    expect((await ask("CLAUDE.md")).slice(2)).toContain("Keep Mine");
+  });
+
+  it("goes on after Keep Mine when the skill has another name now, without a second refusal", async () => {
+    const refused = [problem("conflict"), problem("no_place", " To link it at its new place, run `lynxp pull i1 --to u --yes`. The files that are here stay.")];
+    for (const one of refused) vi.mocked(pull).mockRejectedValueOnce(one);
+    vi.mocked(pull).mockRejectedValueOnce(problem("conflict")).mockResolvedValueOnce(pulled());
+    clicks("Keep Mine", "Name the Place", "Keep Mine");
+    types("u");
+    await pullSome(context, row());
+    const what = { cwd: "/p", what: ["t"] };
+    // A new place has nothing to keep, and to keep is about the places of the link
+    expect(vi.mocked(pull).mock.calls.map(([, o]) => o)).toEqual([what, { ...what, keep: true }, { ...what, to: ["u"] }, { ...what, keep: true }]);
+    expect(window.showWarningMessage.mock.calls[1][1].detail).toBe("Why no_place. The files that are here stay.");
+  });
+
+  it.each(["pull", "push"])("gets files back that are all gone, with a button, after a %s", async (command) => {
+    const gone = problem("missing", " Get them back with `lynxp pull i1 --to t`.");
+    if (command === "push") vi.mocked(push).mockRejectedValue(gone);
+    else vi.mocked(pull).mockRejectedValueOnce(problem("conflict")).mockRejectedValueOnce(gone);
+    vi.mocked(pull).mockResolvedValue(pulled());
+    const start = () => (command === "push" ? pushSome : pullSome)(context, row());
+    if (command === "push") {
+      await start();
+      expect(pull).not.toHaveBeenCalled();
+    } else clicks("Keep Mine");
+    clicks("Get Them Back");
+    await start();
+    expect(vi.mocked(pull).mock.lastCall![1]).toEqual({ cwd: "/p", what: ["t"], replace: "ask" });
+    expect(window.showWarningMessage.mock.lastCall!.slice(0, 2)).toEqual(["The files are gone", { modal: true, detail: "Why missing." }]);
+    // A file without a link that is gone meanwhile
+    vi.mocked(push).mockRejectedValue(problem("missing"));
+    await expect(pushSome(context, row())).rejects.toThrow("Why missing.");
   });
 
   it("has no way on for a second conflict, for other problems and for everything at once", async () => {
@@ -365,7 +429,10 @@ it("puts a login one button away, and does not repeat a no", async () => {
   window.showErrorMessage.mockResolvedValue("Sign In");
   for (const code of ["sign_in_required", "invalid_credential", "login_closed", "read_only", "out_of_scope"]) {
     commands.executeCommand.mockClear();
-    await report(problem(code));
+    await report(problem(code, " Run `lynxp login`."));
     expect(commands.executeCommand).toHaveBeenCalledWith("lynxprompt.signIn");
   }
+  // A read link that has expired: a login changes nothing about it
+  await report(problem("invalid_credential"));
+  expect(window.showErrorMessage).toHaveBeenLastCalledWith("Why invalid_credential.", "Details");
 });

@@ -5,7 +5,7 @@ import {
   type Checked, type Context, type Line, type Pulled, type PullOptions, type Pushed, type PushOptions,
 } from "lynxprompt/client";
 import { oldServer } from "./before";
-import { agrees, documentOf, log, notify, plain, problemOf, reasons, say } from "./ui";
+import { agrees, documentOf, log, nobody, notify, plain, problemOf, reasons, say } from "./ui";
 import { isAt, openFolders, Row, TRACKING } from "./view";
 
 // Sign in, pull, push and compare. The shared client decides, checks and asks.
@@ -107,11 +107,15 @@ async function placeOf(row: Row): Promise<string | undefined> {
 const nameOf = ({ name, targets, version }: Pick<Pulled, "name" | "targets" | "version">): Line => line`${name ?? targets[0]} (version ${version})`;
 
 function sayPulled(context: Context, items: Pulled[]): void {
-  const parts = (["installed", "updated", "kept"] as const).flatMap((result) => {
+  const parts = (["installed", "updated"] as const).flatMap((result) => {
     const names = items.filter((i) => i.result === result).map(nameOf);
-    const words = { installed: "Installed", updated: "Updated", kept: "The next push saves your files on top of" };
-    return names.length ? [line`${words[result]} ${listed(names)}.`] : [];
+    return names.length ? [line`${{ installed: "Installed", updated: "Updated" }[result]} ${listed(names)}.`] : [];
   });
+  for (const item of items.filter((i) => i.result === "kept")) {
+    parts.push(line`Kept your changes to ${nameOf(item)}. The next push saves them.`);
+    if (item.written.length) parts.push(line`Files taken from the server: ${listed(item.written)}.`);
+    if (item.removed.length) parts.push(line`Deleted, because the server no longer has them: ${listed(item.removed)}.`);
+  }
   const same = items.filter((i) => i.result === "unchanged").length;
   if (same) parts.push(line`${count(same, "item is", "items are")} up to date.`);
   say(context, (parts.length ? parts.join(" ") : "Nothing was changed.") as Line);
@@ -124,13 +128,21 @@ async function doPull(context: Context, options: PullOptions, one: boolean): Pro
   } catch (error) {
     if (!one || !(error instanceof Problem)) throw error;
     if (error.code === "no_place" && !options.to) return namePlace(context, options, error);
+    if (error.code === "missing" && !options.replace) return getBack(context, options, error);
     if (options.replace || options.keep || !(await wayOn(context, options, error))) throw error;
   }
 }
 async function namePlace(context: Context, options: PullOptions, { line: why }: Problem): Promise<void> {
-  if (!(await agrees(line`This item needs a place`, [why], "Name the Place"))) return;
+  log(why);
+  if (!(await agrees(line`This item needs a place`, [reasons(why)], "Name the Place"))) return;
   const to = await vscode.window.showInputBox({ title: "Where does it go?", prompt: "A file, or the folder of a skill, from the project folder", placeHolder: ".claude/commands/review.md", ignoreFocusOut: true });
-  if (to?.trim()) await doPull(context, { ...options, to: [to.trim()] }, true);
+  // The client keeps files only at a place that is linked already. At a new one there is nothing to keep, and the old files stay
+  if (to?.trim()) await doPull(context, { ...options, keep: undefined, to: [to.trim()] }, true);
+}
+/** Every file of a link is gone here. `replace` also gets them from a server that went back, and still asks before it replaces something else. */
+async function getBack(context: Context, options: PullOptions, { line: why }: Problem): Promise<void> {
+  log(why);
+  if (await agrees(line`The files are gone`, [reasons(why)], "Get Them Back")) await doPull(context, { ...options, keep: undefined, replace: "ask" }, true);
 }
 const DIFFER = ["conflict", "old_link", "filled"];
 const TAKE = "Take the Server's Files";
@@ -145,12 +157,20 @@ async function wayOn(context: Context, options: PullOptions, { code, line: why }
   if (!DIFFER.includes(code)) return false;
   log(why);
   const [see, take, keep] = ["Compare", TAKE, "Keep Mine"];
-  const words = code === "filled" ? WITHOUT_VALUES : line`${take} asks once more, with the name of every file. With ${keep}, the next push saves your files on top of the server's.`;
-  const choice = await vscode.window.showWarningMessage("Your files and the server differ", { modal: true, detail: [reasons(why), words].map(plain).join("\n\n") }, ...(code === "filled" ? [take] : [see, take, keep]));
-  if (choice === see) await showDiff(context, options);
+  // Only something linked can be compared and kept. The client names --keep for a link, also for one of version 4
+  const { cwd, what = [] } = options;
+  const link = code === "filled" ? undefined : (await status({ ...context, ui: nobody }, { cwd })).items.find((i) => what.some((w) => i.targets.includes(w) || w.includes(i.id)));
+  const isLinked = code !== "filled" && (link !== undefined || why.includes("--keep"));
+  const words = code === "filled" ? WITHOUT_VALUES : [
+    line`${take} asks once more, with the name of every file.`,
+    ...(isLinked ? [line`${keep} leaves every file that you changed, added or deleted as it is, and takes the other changes from the server. The next push saves yours on top of them.`] : []),
+  ].join(" ") as Line;
+  const choice = await vscode.window.showWarningMessage("Your files and the server differ", { modal: true, detail: [reasons(why), words].map(plain).join("\n\n") }, ...(isLinked ? [see, take, keep] : [take]));
+  if (choice === see) await showDiff(context, { cwd, what: link?.targets ?? what });
   // The client asks again with the name of every file that it replaces
   if (choice === take) await doPull(context, { ...options, replace: "ask" }, true);
-  if (choice === keep) await doPull(context, { ...options, keep: true }, true);
+  // At the places of the link, whatever new place was named
+  if (choice === keep) await doPull(context, { ...options, to: undefined, keep: true }, true);
   return true;
 }
 
@@ -166,8 +186,8 @@ export async function pullSome(context: Context, about: unknown): Promise<void> 
   const load = async (): Promise<Choice[]> => {
     const first = [
       pickOf(line`Everything that is linked here`, () => doPull(context, { cwd }, false)),
-      pickOf(line`An address or a share link …`, async () => {
-        const what = await vscode.window.showInputBox({ title: "Pull from an address", prompt: "The address of an item, a collection or a share link", ignoreFocusOut: true });
+      pickOf(line`An address or a read link …`, async () => {
+        const what = await vscode.window.showInputBox({ title: "Pull from an address", prompt: "The address of an item, a collection or a read link", ignoreFocusOut: true });
         if (what?.trim()) await doPull(context, { cwd, what: [what.trim()] }, true);
       }),
     ];
@@ -201,7 +221,11 @@ async function doPush(context: Context, options: PushOptions): Promise<void> {
     sayPushed(context, pushed, refused);
   } catch (error) {
     if (error instanceof PushStopped) return sayPushed(context, error.pushed, error.refused, [line`Stopped at ${error.at ?? ""}:`, error.line]);
-    if (!(error instanceof Problem) || !options.what || !(await wayOn(context, { cwd: options.cwd, what: options.what }, error))) throw error;
+    if (!(error instanceof Problem) || !options.what) throw error;
+    const same = { cwd: options.cwd, what: options.what };
+    // Without a link there is nothing to get back, and then the client names no pull
+    if (error.code === "missing" && error.line.includes("lynxp pull")) return getBack(context, same, error);
+    if (!(await wayOn(context, same, error))) throw error;
   }
 }
 
@@ -302,5 +326,7 @@ export async function report(error: unknown): Promise<void> {
   // The person said no, and knows it. Or the window closes, which ends every dialog that is open
   if (code === "declined" || (error instanceof Error && error.name === "Canceled")) return;
   const text = [why, ...waysOn([code])].join("\n") as Line;
-  if (await notify("Error", text, NEW_LOGIN.includes(code) ? "Sign In" : undefined)) await vscode.commands.executeCommand("lynxprompt.signIn");
+  // A read link, or a token of the environment, stays as it is after a login
+  const isLogin = NEW_LOGIN.includes(code) && (code !== "invalid_credential" || why.includes("lynxp login"));
+  if (await notify("Error", text, isLogin ? "Sign In" : undefined)) await vscode.commands.executeCommand("lynxprompt.signIn");
 }

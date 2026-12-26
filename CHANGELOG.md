@@ -9,9 +9,9 @@ A new extension for LynxPrompt 5. [Upgrading](https://github.com/GeiserX/lynxpro
 ### Added
 
 - The extension shares its login, its links and its rules with `lynxp`.
-- Pull takes a whole collection, the address of an item or a share link.
+- Pull takes a whole collection, the address of an item or a read link.
 - Pull asks before it writes files of someone else, and names each file.
-- When you and the server both changed an item, you can compare, take the files of the server or keep yours.
+- When you and the server both changed an item, you can compare, take the files of the server, or keep yours. If you keep yours, the extension still takes the files that only the server changed.
 - Push checks the server again right before it sends, and never saves on top of a version that you have not seen.
 - One view shows what is linked in the open folders and how it stands.
 
