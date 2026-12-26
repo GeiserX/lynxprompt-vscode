@@ -129,7 +129,8 @@ async function doPull(context: Context, options: PullOptions, one: boolean): Pro
     if (!one || !(error instanceof Problem)) throw error;
     if (error.code === "no_place" && !options.to) return namePlace(context, options, error);
     if (error.code === "missing" && !options.replace) return getBack(context, options, error);
-    if (options.replace || options.keep || !(await wayOn(context, options, error))) throw error;
+    const isSecond = options.replace || (options.keep && error.code !== "filled");
+    if (isSecond || !(await wayOn(context, options, error))) throw error;
   }
 }
 async function namePlace(context: Context, options: PullOptions, { line: why }: Problem): Promise<void> {
@@ -147,30 +148,40 @@ async function getBack(context: Context, options: PullOptions, { line: why }: Pr
 const DIFFER = ["conflict", "old_link", "filled"];
 const TAKE = "Take the Server's Files";
 const WITHOUT_VALUES = line`${TAKE} goes on without your values. It writes the files of the server over every copy, and asks first with the name of each file that it replaces or deletes.`;
+const BUTTONS = line`Use the buttons of the item in the LynxPrompt view.`;
 /** What to do about problems that a notification can only name. */
-const waysOn = (codes: string[]): Line[] => [
-  ...(codes.some((code) => [...DIFFER, "copies_differ"].includes(code)) ? [line`Use the buttons of the item in the LynxPrompt view.`] : []),
-  ...(codes.includes("filled") ? [WITHOUT_VALUES] : []),
+const waysOn = (problems: Problem[]): Line[] => [
+  // Without a command in the message, the buttons would only be refused again
+  ...(problems.some(({ code, line: why }) => [...DIFFER, "copies_differ"].includes(code) && why.includes("`lynxp ")) ? [BUTTONS] : []),
+  ...(problems.some(({ code }) => code === "filled") ? [WITHOUT_VALUES] : []),
 ];
-/** Both sides changed. False when this problem has no way on. */
+/** Both sides changed. Only what the client names in its message can work, so nothing else gets a button. False when that is nothing. */
 async function wayOn(context: Context, options: PullOptions, { code, line: why }: Problem): Promise<boolean> {
-  if (!DIFFER.includes(code)) return false;
+  const isFilled = code === "filled";
+  const canTake = isFilled || why.includes("--replace");
+  const namesKeep = !isFilled && why.includes("--keep");
+  if (!DIFFER.includes(code) || !(canTake || namesKeep)) return false;
   log(why);
   const [see, take, keep] = ["Compare", TAKE, "Keep Mine"];
-  // Only something linked can be compared and kept. The client names --keep for a link, also for one of version 4
-  const { cwd, what = [] } = options;
-  const link = code === "filled" ? undefined : (await status({ ...context, ui: nobody }, { cwd })).items.find((i) => what.some((w) => i.targets.includes(w) || w.includes(i.id)));
-  const isLinked = code !== "filled" && (link !== undefined || why.includes("--keep"));
-  const words = code === "filled" ? WITHOUT_VALUES : [
-    line`${take} asks once more, with the name of every file.`,
-    ...(isLinked ? [line`${keep} leaves every file that you changed, added or deleted as it is, and takes the other changes from the server. The next push saves yours on top of them.`] : []),
+  const { cwd, what = [], to } = options;
+  // An item that was named by its address is compared and kept at its places here. Without an answer, only the message counts
+  const link = isFilled ? undefined : await status({ ...context, ui: nobody }, { cwd })
+    .then(({ items }) => items.find((i) => what.some((w) => i.targets.includes(w) || w.includes(i.id))), () => undefined);
+  // The address of a collection, or a read link, can mean several items
+  const isMany = !link && what.some((w) => /^https?:/i.test(w));
+  const canKeep = !isMany && (namesKeep || (!isFilled && link !== undefined && !to));
+  const words = [
+    ...(isFilled ? [WITHOUT_VALUES] : canTake ? [line`${take} asks once more, with the name of every file.`] : []),
+    ...(canKeep ? [line`${keep} leaves every file that you changed, added or deleted as it is, and takes the others from the server, unless its version is older. The next push saves yours on top of them.`] : []),
+    ...(namesKeep && !canKeep ? [line`To compare or keep yours, use the buttons of the item in the LynxPrompt view.`] : []),
   ].join(" ") as Line;
-  const choice = await vscode.window.showWarningMessage("Your files and the server differ", { modal: true, detail: [reasons(why), words].map(plain).join("\n\n") }, ...(isLinked ? [see, take, keep] : [take]));
+  const buttons = [...(canKeep ? [see] : []), ...(canTake ? [take] : []), ...(canKeep ? [keep] : [])];
+  const choice = await vscode.window.showWarningMessage("Your files and the server differ", { modal: true, detail: [reasons(why), words].map(plain).join("\n\n") }, ...buttons);
   if (choice === see) await showDiff(context, { cwd, what: link?.targets ?? what });
   // The client asks again with the name of every file that it replaces
-  if (choice === take) await doPull(context, { ...options, replace: "ask" }, true);
+  if (choice === take) await doPull(context, { ...options, keep: undefined, replace: "ask" }, true);
   // At the places of the link, whatever new place was named
-  if (choice === keep) await doPull(context, { ...options, to: undefined, keep: true }, true);
+  if (choice === keep) await doPull(context, { ...options, what: link?.targets.slice(0, 1) ?? what, to: undefined, keep: true }, true);
   return true;
 }
 
@@ -212,7 +223,7 @@ export async function pullSome(context: Context, about: unknown): Promise<void> 
 
 function sayPushed(context: Context, pushed: Pushed[], refused: Problem[], more: Line[] = []): void {
   const names = pushed.filter((p) => p.result !== "unchanged").map(nameOf);
-  const text = [...(names.length ? [line`Saved ${listed(names)}.`] : more.length || refused.length ? [] : [line`Nothing to push.`]), ...more, ...refused.map((r) => r.line), ...waysOn(refused.map((r) => r.code))];
+  const text = [...(names.length ? [line`Saved ${listed(names)}.`] : more.length || refused.length ? [] : [line`Nothing to push.`]), ...more, ...refused.map((r) => r.line), ...waysOn(refused)];
   say(context, text.join("\n") as Line, !refused.length && !more.length);
 }
 async function doPush(context: Context, options: PushOptions): Promise<void> {
@@ -322,10 +333,11 @@ export async function compare(context: Context, about: unknown): Promise<void> {
 const NEW_LOGIN = ["sign_in_required", "invalid_credential", "login_closed", "read_only", "out_of_scope"];
 /** What a command could not do. A login that is missing is one button away. */
 export async function report(error: unknown): Promise<void> {
-  const { code, line: why } = problemOf(error);
+  const problem = problemOf(error);
+  const { code, line: why } = problem;
   // The person said no, and knows it. Or the window closes, which ends every dialog that is open
   if (code === "declined" || (error instanceof Error && error.name === "Canceled")) return;
-  const text = [why, ...waysOn([code])].join("\n") as Line;
+  const text = [why, ...waysOn([problem])].join("\n") as Line;
   // A read link, or a token of the environment, stays as it is after a login
   const isLogin = NEW_LOGIN.includes(code) && (code !== "invalid_credential" || why.includes("lynxp login"));
   if (await notify("Error", text, isLogin ? "Sign In" : undefined)) await vscode.commands.executeCommand("lynxprompt.signIn");

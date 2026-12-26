@@ -15,7 +15,9 @@ const api = { items: vi.fn(), collections: vi.fn(), version: vi.fn(), connection
 const saved = { server: at as string | null };
 const context = { ui: { ask: vi.fn(), tell: vi.fn() }, settings: { logins: () => saved }, userAgent: "test/1" } as any;
 const pulled = (more: object = {}) => [{ id: "i1", name: "tidy", kind: "skill", version: 2, targets: ["t"], result: "updated", written: [], removed: [], ...more }] as any;
-const problem = (code: string, more = "") => new Problem(code, line`Why ${code}.${more}`);
+/** The commands that the client names for a link, when both sides changed. */
+const BOTH = " Then `lynxp pull i1 --replace` takes the server's files, and `lynxp pull t --keep` keeps yours.";
+const problem = (code: string, more = ["conflict", "old_link", "filled", "copies_differ"].includes(code) ? BOTH : "") => new Problem(code, line`Why ${code}.${more}`);
 const BUTTONS = "Use the buttons of the item in the LynxPrompt view.";
 const WITHOUT_VALUES = "Take the Server's Files goes on without your values. It writes the files of the server over every copy, and asks first with the name of each file that it replaces or deletes.";
 /** What a person picks, by the start of its label, in this order. */
@@ -215,7 +217,7 @@ describe("pull", () => {
     clicks(button);
     await pullSome(context, row());
     expect(vi.mocked(pull).mock.calls.map(([, o]) => o)).toEqual([{ cwd: "/p", what: ["t"] }, { cwd: "/p", what: ["t"], ...more }]);
-    expect(text()).toContain("Keep Mine leaves every file that you changed, added or deleted as it is, and takes the other changes from the server. The next push saves yours on top of them.");
+    expect(text()).toContain("Keep Mine leaves every file that you changed, added or deleted as it is, and takes the others from the server, unless its version is older. The next push saves yours on top of them.");
     expect(text()).toContain("Nothing was changed.");
   });
 
@@ -228,38 +230,69 @@ describe("pull", () => {
     expect(window.showInformationMessage.mock.lastCall![0]).toBe("Updated tidy (version 2). Kept your changes to tidy (version 2). The next push saves them. Files taken from the server: t/a.md, t/b.md. Deleted, because the server no longer has them: t/c.md.");
   });
 
-  it("offers to compare and to keep only what is linked, and does both at the places of the link", async () => {
-    vi.mocked(diff).mockResolvedValue([]);
-    vi.mocked(pull).mockRejectedValue(problem("conflict"));
-    const address = "https://a.example/c/1/i1";
-    const ask = async (what: string) => {
+  describe("offers only what can work", () => {
+    const [see, take, keep] = ["Compare", "Take the Server's Files", "Keep Mine"];
+    const TAKE = " To replace, run `lynxp pull i1 --replace`.";
+    /** The buttons for a problem of an item at an address, or null when the message stays a notification. */
+    const offered = async (what: string, why: Problem) => {
+      vi.mocked(pull).mockReset().mockRejectedValueOnce(why).mockResolvedValue(pulled());
+      window.showWarningMessage.mockClear();
       picks("An address");
       types(what);
-      await pullSome(context, undefined);
-      return window.showWarningMessage.mock.lastCall!;
+      const isShown = await pullSome(context, undefined).then(() => true, () => false);
+      return isShown ? window.showWarningMessage.mock.lastCall!.slice(2) : null;
     };
-    clicks("Compare");
-    expect((await ask(address)).slice(2)).toEqual(["Compare", "Take the Server's Files", "Keep Mine"]);
-    expect(diff).toHaveBeenCalledWith(context, { cwd: "/p", what: ["t"] });
-    const [, options, ...buttons] = await ask("https://a.example/c/1/i2");
-    expect(buttons).toEqual(["Take the Server's Files"]);
-    expect(options.detail).toBe("Why conflict.\n\nTake the Server's Files asks once more, with the name of every file.");
-    // A link of version 4 is not in the list, and the client says that it can be kept
-    vi.mocked(pull).mockRejectedValue(problem("old_link", " Or keep yours with `lynxp pull CLAUDE.md --keep`."));
-    expect((await ask("CLAUDE.md")).slice(2)).toContain("Keep Mine");
+    const [linked, other] = ["https://a.example/c/1/i1", "https://a.example/c/1/i2"];
+
+    it.each([
+      ["a link", linked, problem("conflict"), [see, take, keep]],
+      ["a new file of the server that is here already", linked, problem("conflict", TAKE), [see, take, keep]],
+      ["something without a link", other, problem("conflict", TAKE), [take]],
+      ["a changed file that the new version no longer has", linked, problem("conflict", " Keep your files with `lynxp pull t --keep`."), [see, keep]],
+      ["a link of version 4", "CLAUDE.md", problem("old_link"), [see, take, keep]],
+      ["a collection", "https://a.example/c/1", problem("conflict"), [take]],
+      ["filled-in values", linked, problem("filled"), [take]],
+      ["a file in the way", linked, problem("conflict", " Move it away."), null],
+      ["a conflict of version 4 that nobody resolved", "CLAUDE.md", problem("old_link", " Merge both files."), null],
+    ])("for %s", async (_, what, why, buttons) => {
+      expect(await offered(what, why)).toEqual(buttons);
+    });
+
+    it("compares and keeps at the places of the link, and names the view for a collection", async () => {
+      vi.mocked(diff).mockResolvedValue([]);
+      clicks(see, keep);
+      await offered(linked, problem("conflict"));
+      expect(diff).toHaveBeenCalledWith(context, { cwd: "/p", what: ["t"] });
+      await offered(linked, problem("conflict"));
+      expect(vi.mocked(pull).mock.lastCall![1]).toEqual({ cwd: "/p", what: ["t"], keep: true });
+      await offered("https://a.example/c/1", problem("conflict"));
+      expect(text()).toContain("To compare or keep yours, use the buttons of the item in the LynxPrompt view.");
+    });
+
+    it("also when nobody can say what is linked", async () => {
+      vi.mocked(status).mockRejectedValue(problem("network"));
+      expect(await offered(other, problem("conflict", TAKE))).toEqual([take]);
+    });
   });
 
   it("goes on after Keep Mine when the skill has another name now, without a second refusal", async () => {
-    const refused = [problem("conflict"), problem("no_place", " To link it at its new place, run `lynxp pull i1 --to u --yes`. The files that are here stay.")];
-    for (const one of refused) vi.mocked(pull).mockRejectedValueOnce(one);
-    vi.mocked(pull).mockRejectedValueOnce(problem("conflict")).mockResolvedValueOnce(pulled());
-    clicks("Keep Mine", "Name the Place", "Keep Mine");
+    vi.mocked(pull).mockRejectedValueOnce(problem("conflict")).mockRejectedValueOnce(problem("no_place", " To link it at its new place, run `lynxp pull i1 --to u --yes`. The files that are here stay."))
+      .mockRejectedValueOnce(problem("conflict", " To replace, run `lynxp pull i1 --to u --replace`.")).mockResolvedValueOnce(pulled());
+    clicks("Keep Mine", "Name the Place", "Take the Server's Files");
     types("u");
     await pullSome(context, row());
     const what = { cwd: "/p", what: ["t"] };
-    // A new place has nothing to keep, and to keep is about the places of the link
-    expect(vi.mocked(pull).mock.calls.map(([, o]) => o)).toEqual([what, { ...what, keep: true }, { ...what, to: ["u"] }, { ...what, keep: true }]);
+    // A new place has nothing to keep, so there the button would lead back to the same refusal
+    expect(vi.mocked(pull).mock.calls.map(([, o]) => o)).toEqual([what, { ...what, keep: true }, { ...what, to: ["u"] }, { ...what, to: ["u"], replace: "ask" }]);
     expect(window.showWarningMessage.mock.calls[1][1].detail).toBe("Why no_place. The files that are here stay.");
+    expect(window.showWarningMessage.mock.lastCall!.slice(2)).toEqual(["Take the Server's Files"]);
+  });
+
+  it("goes on after Keep Mine when values were filled in", async () => {
+    vi.mocked(pull).mockRejectedValueOnce(problem("old_link")).mockRejectedValueOnce(problem("filled")).mockResolvedValueOnce(pulled());
+    clicks("Keep Mine", "Take the Server's Files");
+    await pullSome(context, row());
+    expect(vi.mocked(pull).mock.lastCall![1]).toEqual({ cwd: "/p", what: ["t"], replace: "ask" });
   });
 
   it.each(["pull", "push"])("gets files back that are all gone, with a button, after a %s", async (command) => {
