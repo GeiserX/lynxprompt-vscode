@@ -95,7 +95,7 @@ jobs:
       - name: Look for the file of an earlier run
         id: file
         run: |
-          FILES=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .assets[].name')
+          FILES=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .assets[].name')
           if grep -qxF "$VSIX" <<< "$FILES"; then
             gh release download "v$VERSION" --pattern "$VSIX"
             echo "found=true" >> "$GITHUB_OUTPUT"
