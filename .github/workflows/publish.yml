@@ -50,58 +50,52 @@ jobs:
       - name: Build
         run: npm run build
 
-      # A version that has no tag yet was set by hand, for a minor or major release
       - name: Choose the version
         id: version
         run: |
           CURRENT=$(node -p "require('./package.json').version")
-          TAGS=$(git ls-remote --refs --tags origin 'v*' | sed 's|.*refs/tags/v||' | sort -V)
-          [ -n "$TAGS" ] || { echo "No tags found" >&2; exit 1; }
-          if grep -qxF "$CURRENT" <<< "$TAGS"; then NEW=$(npx semver "$CURRENT" -i patch); else NEW=$CURRENT; fi
-          npm version "$NEW" --no-git-tag-version --allow-same-version
-          echo "version=$NEW" >> "$GITHUB_OUTPUT"
-          echo "previous=$(tail -n 1 <<< "$TAGS")" >> "$GITHUB_OUTPUT"
-          echo "Publishing $NEW"
+          REFS=$(git ls-remote --refs --tags origin 'v*')
+          CHOSEN=$(scripts/next-version.sh "$CURRENT" "$GITHUB_SHA" "$GITHUB_EVENT_NAME" <<< "$REFS")
+          echo "$CHOSEN" | tee -a "$GITHUB_OUTPUT"
 
-      # Commit BEFORE publish so the repo always advances.
-      # If publish fails later, the next push bumps to a new version
-      # instead of retrying the same one in an infinite loop.
+      # Commit BEFORE publish, so main always has the version that goes out. If
+      # publish fails before the tag, the next run takes the same version again.
+      # A version set by hand is on main already: nothing to commit or to pull.
       - name: Commit version bump
         run: |
+          # A re-run: go on with the commit that has the tag, also when main moved on
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            git fetch --depth 1 origin "refs/tags/v$VERSION"
+            git -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+            exit 0
+          else
+            status=$?
+            # 2 means the tag is missing; anything else is a failed lookup.
+            [ "$status" -eq 2 ] || { echo "git ls-remote failed ($status)" >&2; exit "$status"; }
+          fi
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          git add package.json package-lock.json
+          if git diff --staged --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json
-          git diff --staged --quiet || git -c core.hooksPath=/dev/null commit -m "chore: bump version to ${{ steps.version.outputs.version }} [skip ci]"
+          git -c core.hooksPath=/dev/null commit -m "chore: bump version to $VERSION [skip ci]"
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c core.hooksPath=/dev/null -c http.https://github.com/.extraheader="$AUTH" pull --rebase origin main
+          # Another release came first when main has another version by now
+          FOUND=$(node -p "require('./package.json').version")
+          [ "$FOUND" = "$VERSION" ] || { echo "main has version $FOUND, not $VERSION" >&2; exit 1; }
           git -c core.hooksPath=/dev/null -c http.https://github.com/.extraheader="$AUTH" push origin main
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
 
       - name: Package VSIX
         run: npx @vscode/vsce package --no-git-tag-version -o "lynxprompt-${{ steps.version.outputs.version }}.vsix"
 
-      # Idempotency guard: if this version is already on the Marketplace (e.g. a
-      # re-run, a manual dispatch, or a race that slipped past concurrency), skip
-      # the publish instead of failing the whole job on "already exists".
-      - name: Check if version already published
-        id: published
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          LATEST=$(npx -y @vscode/vsce show LynxPrompt.lynxprompt --json 2>/dev/null \
-            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).versions?.[0]?.version||'')}catch{console.log('')}})" || echo "")
-          echo "Marketplace latest: '${LATEST}', publishing: '${VERSION}'"
-          if npx -y @vscode/vsce show LynxPrompt.lynxprompt --json 2>/dev/null \
-            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const vs=(JSON.parse(s).versions||[]).map(v=>v.version);process.exit(vs.includes(process.argv[1])?0:1)}catch{process.exit(1)}})" "$VERSION"; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Version $VERSION already on Marketplace — skipping publish."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
+      # The file that the GitHub Release and Open VSX get too. A re-run skips a
+      # version that the Marketplace already has.
       - name: Publish to VS Code Marketplace
-        if: steps.published.outputs.exists != 'true'
-        run: npx @vscode/vsce publish --no-git-tag-version -p "$VSCE_PAT"
+        run: npx @vscode/vsce publish --packagePath "lynxprompt-${{ steps.version.outputs.version }}.vsix" --skip-duplicate -p "$VSCE_PAT"
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
@@ -140,9 +134,8 @@ jobs:
           generate_release_notes: true
 
       # Last, so a failed Open VSX publish turns the run red without skipping
-      # the tag and the GitHub Release above. Not gated on the Marketplace
-      # check: a re-run must still reach Open VSX, and the script skips a
-      # version Open VSX already has.
+      # the tag and the GitHub Release above. The script skips a version that
+      # Open VSX already has.
       - name: Publish to Open VSX Registry
         run: scripts/publish-openvsx.sh "lynxprompt-${{ steps.version.outputs.version }}.vsix"
         env:
