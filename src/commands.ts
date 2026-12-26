@@ -129,6 +129,8 @@ async function doPull(context: Context, options: PullOptions, one: boolean): Pro
     if (!one || !(error instanceof Problem)) throw error;
     if (error.code === "no_place" && !options.to) return namePlace(context, options, error);
     if (error.code === "missing" && !options.replace) return getBack(context, options, error);
+    // One of several items, which an address or a read link can mean
+    if (options.keep && error.code === "usage") throw new Problem("usage", line`${KEEP} works only when every item is linked here, and one is not. Nothing was changed. ${BUTTONS}`);
     const isSecond = options.replace || (options.keep && error.code !== "filled");
     if (isSecond || !(await wayOn(context, options, error))) throw error;
   }
@@ -143,10 +145,22 @@ async function namePlace(context: Context, options: PullOptions, { line: why }: 
 /** Every file of a link is gone here. `replace` also gets them from a server that went back, and still asks before it replaces something else. */
 async function getBack(context: Context, options: PullOptions, { line: why }: Problem): Promise<void> {
   log(why);
-  if (await agrees(line`The files are gone`, [reasons(why)], "Get Them Back")) await doPull(context, { ...options, keep: undefined, replace: "ask" }, true);
+  if (!(await agrees(line`The files are gone`, [reasons(why)], "Get Them Back"))) return;
+  // By its id, because a place would bring back only the copy that lies there
+  const link = await linkOf(context, options);
+  await doPull(context, { ...options, what: link?.all ?? options.what, keep: undefined, replace: "ask" }, true);
+}
+/** What is linked here for the thing that the person named. Undefined also when nobody can say it now, for example without a connection. */
+async function linkOf(context: Context, { cwd, what = [] }: PullOptions): Promise<{ targets: string[]; all: string[] } | undefined> {
+  const now = await status({ ...context, ui: nobody }, { cwd }).catch(() => undefined);
+  const item = now?.items.find((i) => what.some((w) => i.targets.includes(w) || w.includes(i.id)));
+  if (item) return { targets: item.targets, all: [item.id] };
+  const old = now?.old.find((o) => what.includes(o.file));
+  return old && { targets: [old.file], all: [old.file] };
 }
 const DIFFER = ["conflict", "old_link", "filled"];
 const TAKE = "Take the Server's Files";
+const KEEP = "Keep Mine";
 const WITHOUT_VALUES = line`${TAKE} goes on without your values. It writes the files of the server over every copy, and asks first with the name of each file that it replaces or deletes.`;
 const BUTTONS = line`Use the buttons of the item in the LynxPrompt view.`;
 /** What to do about problems that a notification can only name. */
@@ -162,26 +176,22 @@ async function wayOn(context: Context, options: PullOptions, { code, line: why }
   const namesKeep = !isFilled && why.includes("--keep");
   if (!DIFFER.includes(code) || !(canTake || namesKeep)) return false;
   log(why);
-  const [see, take, keep] = ["Compare", TAKE, "Keep Mine"];
-  const { cwd, what = [], to } = options;
-  // An item that was named by its address is compared and kept at its places here. Without an answer, only the message counts
-  const link = isFilled ? undefined : await status({ ...context, ui: nobody }, { cwd })
-    .then(({ items }) => items.find((i) => what.some((w) => i.targets.includes(w) || w.includes(i.id))), () => undefined);
-  // The address of a collection, or a read link, can mean several items
-  const isMany = !link && what.some((w) => /^https?:/i.test(w));
-  const canKeep = !isMany && (namesKeep || (!isFilled && link !== undefined && !to));
+  const [see, take, keep] = ["Compare", TAKE, KEEP];
+  // An item that was named by its address is compared and kept at its places here
+  const link = isFilled ? undefined : await linkOf(context, options);
+  const canKeep = namesKeep || (link !== undefined && !options.to);
+  const canSee = canKeep && (link !== undefined || !options.what?.some((w) => /^https?:/i.test(w)));
   const words = [
-    ...(isFilled ? [WITHOUT_VALUES] : canTake ? [line`${take} asks once more, with the name of every file.`] : []),
+    ...(isFilled ? [WITHOUT_VALUES] : canTake ? [line`${take} writes the server's files over yours. If you changed some of them, or if it has to delete some, it asks first and names them.`] : []),
     ...(canKeep ? [line`${keep} leaves every file that you changed, added or deleted as it is, and takes the others from the server, unless its version is older. The next push saves yours on top of them.`] : []),
-    ...(namesKeep && !canKeep ? [line`To compare or keep yours, use the buttons of the item in the LynxPrompt view.`] : []),
   ].join(" ") as Line;
-  const buttons = [...(canKeep ? [see] : []), ...(canTake ? [take] : []), ...(canKeep ? [keep] : [])];
+  const buttons = [...(canSee ? [see] : []), ...(canTake ? [take] : []), ...(canKeep ? [keep] : [])];
   const choice = await vscode.window.showWarningMessage("Your files and the server differ", { modal: true, detail: [reasons(why), words].map(plain).join("\n\n") }, ...buttons);
-  if (choice === see) await showDiff(context, { cwd, what: link?.targets ?? what });
+  if (choice === see) await showDiff(context, { cwd: options.cwd, what: link?.targets ?? options.what });
   // The client asks again with the name of every file that it replaces
   if (choice === take) await doPull(context, { ...options, keep: undefined, replace: "ask" }, true);
   // At the places of the link, whatever new place was named
-  if (choice === keep) await doPull(context, { ...options, what: link?.targets.slice(0, 1) ?? what, to: undefined, keep: true }, true);
+  if (choice === keep) await doPull(context, { ...options, what: link?.targets.slice(0, 1) ?? options.what, to: undefined, keep: true }, true);
   return true;
 }
 

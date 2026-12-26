@@ -235,11 +235,12 @@ if (PART === "main") {
     const own = SKILL.replaceAll("tidy-notes", "gone");
     const { id } = await server("item", { files: { "SKILL.md": own } });
     const place = ".agents/skills/gone";
-    lynxp("pull", id, "--to", place);
-    const lose = () => fs.rmSync(join(PROJECT, place), { recursive: true });
+    const copy = ".claude/skills/gone";
+    lynxp("pull", id, "--to", place, "--to", copy);
+    const lose = () => [place, copy].forEach((at) => fs.rmSync(join(PROJECT, at), { recursive: true }));
     lose();
     assert.match(await run("push", undefined, says(place), says("Get Them Back")), /every file is gone[^`]*$/m);
-    assert.equal(get(`${place}/SKILL.md`), own);
+    assert.deepEqual([get(`${place}/SKILL.md`), get(`${copy}/SKILL.md`)], [own, own]);
     // The version of this folder is one that the server has lost
     const links = JSON.parse(get(".lynxprompt/items.json"));
     links.items.find((i: { id: string }) => i.id === id).version = 10;
@@ -249,7 +250,7 @@ if (PART === "main") {
       assert.match(dialog.detail, /nothing to keep\.$/);
       return "Get Them Back";
     });
-    assert.equal(get(`${place}/SKILL.md`), own);
+    assert.deepEqual([get(`${place}/SKILL.md`), get(`${copy}/SKILL.md`)], [own, own]);
     assert.equal(lynxp("status").clean, true);
   });
 

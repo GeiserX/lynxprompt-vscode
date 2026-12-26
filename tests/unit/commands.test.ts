@@ -33,7 +33,7 @@ beforeEach(() => {
   for (const one of [check, diff, login, logout, openSession, pull, push, status, api.items, api.collections, api.version]) vi.mocked(one as any).mockReset();
   vi.mocked(projectFolder).mockReset().mockImplementation((path) => path);
   vi.mocked(openSession).mockResolvedValue({ origin: at, token: "x", from: "settings", api } as any);
-  vi.mocked(status).mockResolvedValue({ items: [{ id: "i1", targets: ["t"] }], old: [] } as any);
+  vi.mocked(status).mockResolvedValue({ items: [{ id: "i1", targets: ["t", "t2"] }], old: [{ file: "old.md" }] } as any);
   api.items.mockResolvedValue([]);
   api.collections.mockResolvedValue([]);
   saved.server = at;
@@ -217,6 +217,7 @@ describe("pull", () => {
     clicks(button);
     await pullSome(context, row());
     expect(vi.mocked(pull).mock.calls.map(([, o]) => o)).toEqual([{ cwd: "/p", what: ["t"] }, { cwd: "/p", what: ["t"], ...more }]);
+    expect(text()).toContain("Take the Server's Files writes the server's files over yours. If you changed some of them, or if it has to delete some, it asks first and names them.");
     expect(text()).toContain("Keep Mine leaves every file that you changed, added or deleted as it is, and takes the others from the server, unless its version is older. The next push saves yours on top of them.");
     expect(text()).toContain("Nothing was changed.");
   });
@@ -250,7 +251,8 @@ describe("pull", () => {
       ["something without a link", other, problem("conflict", TAKE), [take]],
       ["a changed file that the new version no longer has", linked, problem("conflict", " Keep your files with `lynxp pull t --keep`."), [see, keep]],
       ["a link of version 4", "CLAUDE.md", problem("old_link"), [see, take, keep]],
-      ["a collection", "https://a.example/c/1", problem("conflict"), [take]],
+      ["a collection or a read link", "https://a.example/share#lpr_x", problem("conflict"), [take, keep]],
+      ["a file of version 4 in the way", "old.md", problem("conflict", TAKE), [see, take, keep]],
       ["filled-in values", linked, problem("filled"), [take]],
       ["a file in the way", linked, problem("conflict", " Move it away."), null],
       ["a conflict of version 4 that nobody resolved", "CLAUDE.md", problem("old_link", " Merge both files."), null],
@@ -258,15 +260,28 @@ describe("pull", () => {
       expect(await offered(what, why)).toEqual(buttons);
     });
 
-    it("compares and keeps at the places of the link, and names the view for a collection", async () => {
+    it("for a line of the view", async () => {
+      vi.mocked(pull).mockRejectedValueOnce(problem("conflict", TAKE));
+      await pullSome(context, row());
+      expect(window.showWarningMessage.mock.lastCall!.slice(2)).toEqual([see, take, keep]);
+    });
+
+    it("compares and keeps at the places of the link, and keeps the address when it cannot know them", async () => {
       vi.mocked(diff).mockResolvedValue([]);
       clicks(see, keep);
       await offered(linked, problem("conflict"));
-      expect(diff).toHaveBeenCalledWith(context, { cwd: "/p", what: ["t"] });
+      expect(diff).toHaveBeenCalledWith(context, { cwd: "/p", what: ["t", "t2"] });
       await offered(linked, problem("conflict"));
       expect(vi.mocked(pull).mock.lastCall![1]).toEqual({ cwd: "/p", what: ["t"], keep: true });
+      clicks(keep);
       await offered("https://a.example/c/1", problem("conflict"));
-      expect(text()).toContain("To compare or keep yours, use the buttons of the item in the LynxPrompt view.");
+      expect(vi.mocked(pull).mock.lastCall![1]).toEqual({ cwd: "/p", what: ["https://a.example/c/1"], keep: true });
+    });
+
+    it("and says why Keep Mine cannot be done for several items", async () => {
+      vi.mocked(pull).mockRejectedValueOnce(problem("conflict")).mockRejectedValueOnce(problem("usage", " --keep is for a place that is linked already."));
+      clicks(keep);
+      await expect(pullSome(context, row())).rejects.toThrow(`Keep Mine works only when every item is linked here, and one is not. Nothing was changed. ${BUTTONS}`);
     });
 
     it("also when nobody can say what is linked", async () => {
@@ -307,7 +322,7 @@ describe("pull", () => {
     } else clicks("Keep Mine");
     clicks("Get Them Back");
     await start();
-    expect(vi.mocked(pull).mock.lastCall![1]).toEqual({ cwd: "/p", what: ["t"], replace: "ask" });
+    expect(vi.mocked(pull).mock.lastCall![1]).toEqual({ cwd: "/p", what: ["i1"], replace: "ask" });
     expect(window.showWarningMessage.mock.lastCall!.slice(0, 2)).toEqual(["The files are gone", { modal: true, detail: "Why missing." }]);
     // A file without a link that is gone meanwhile
     vi.mocked(push).mockRejectedValue(problem("missing"));
@@ -457,6 +472,8 @@ it("puts a login one button away, and does not repeat a no", async () => {
   expect(window.showErrorMessage).toHaveBeenLastCalledWith("Why network.", "Details");
   await report(problem("conflict"));
   expect(window.showErrorMessage).toHaveBeenLastCalledWith(`Why conflict.\n${BUTTONS}`, "Details");
+  await report(problem("conflict", " Move it away."));
+  expect(window.showErrorMessage).toHaveBeenLastCalledWith("Why conflict. Move it away.", "Details");
   await report(problem("filled"));
   expect(window.showErrorMessage).toHaveBeenLastCalledWith(`Why filled.\n${BUTTONS}\n${WITHOUT_VALUES}`, "Details");
   window.showErrorMessage.mockResolvedValue("Sign In");
