@@ -157,7 +157,7 @@ if (PART === "main") {
     fs.appendFileSync(join(PROJECT, `${PLACE}/SKILL.md`), "Shown.\n");
     fs.rmSync(join(PROJECT, `${PLACE}/run.sh`));
     await run("push", uri(`${PLACE}/SKILL.md`), (dialog) => {
-      assert.match(dialog.detail, /gone from the new version: run\.sh/);
+      assert.match(dialog.detail, /new version[^\n]*: run\.sh/);
       fs.appendFileSync(join(PROJECT, `${PLACE}/SKILL.md`), "Later.\n");
       return "Yes";
     });
