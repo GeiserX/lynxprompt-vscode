@@ -106,10 +106,10 @@ export const nobody: Ui = { ask: async () => null, tell: () => {} };
 export const problemOf = (error: unknown): Problem =>
   error instanceof Problem ? error : new Problem("internal", line`LynxPrompt failed in a way that it did not expect: ${error instanceof Error ? error.message : String(error)}.`);
 
-/** A notification that hides nothing: VS Code cuts a long one, so Details shows all of it. */
-export async function notify(kind: "Information" | "Warning" | "Error", text: Line, button?: string): Promise<boolean> {
+/** A notification that hides nothing: VS Code cuts a long one, so Details shows all of it. `isWhole` leaves the commands in, for a problem that no button solves. */
+export async function notify(kind: "Information" | "Warning" | "Error", text: Line, button?: string, isWhole = false): Promise<boolean> {
   log(text);
-  const choice = await vscode.window[`show${kind}Message`](plain(reasons(text)), ...(button ? [button] : []), "Details");
+  const choice = await vscode.window[`show${kind}Message`](plain(isWhole ? text : reasons(text)), ...(button ? [button] : []), "Details");
   if (choice === "Details") output?.show(true);
   return choice !== undefined && choice === button;
 }

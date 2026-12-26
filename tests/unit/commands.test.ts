@@ -251,6 +251,7 @@ describe("pull", () => {
       ["something without a link", other, problem("conflict", TAKE), [take]],
       ["a changed file that the new version no longer has", linked, problem("conflict", " Keep your files with `lynxp pull t --keep`."), [see, keep]],
       ["a link of version 4", "CLAUDE.md", problem("old_link"), [see, take, keep]],
+      ["a changed file with an option in its name that the new version no longer has", linked, problem("conflict", " It no longer has `a` --replace.md. Keep your files with `lynxp pull 'a --replace b.md' --keep`."), [see, keep]],
       ["a collection or a read link", "https://a.example/share#lpr_x", problem("conflict"), [take, keep]],
       ["a file of version 4 in the way", "old.md", problem("conflict", TAKE), [see, take, keep]],
       ["filled-in values", linked, problem("filled"), [take]],
@@ -279,9 +280,14 @@ describe("pull", () => {
     });
 
     it("and says why Keep Mine cannot be done for several items", async () => {
-      vi.mocked(pull).mockRejectedValueOnce(problem("conflict")).mockRejectedValueOnce(problem("usage", " --keep is for a place that is linked already."));
-      clicks(keep);
-      await expect(pullSome(context, row())).rejects.toThrow(`Keep Mine works only when every item is linked here, and one is not. Nothing was changed. ${BUTTONS}`);
+      const refused = () => vi.mocked(pull).mockRejectedValueOnce(problem("conflict")).mockRejectedValueOnce(problem("usage", " Move t2 away."));
+      clicks(keep, keep);
+      refused();
+      await expect(pullSome(context, row())).rejects.toThrow("Why usage. Move t2 away.");
+      refused();
+      picks("An address");
+      types("https://a.example/c/1");
+      await expect(pullSome(context, undefined)).rejects.toThrow(`Keep Mine works only when every item is linked here, and one is not. Nothing was changed. ${BUTTONS}`);
     });
 
     it("also when nobody can say what is linked", async () => {
@@ -472,6 +478,9 @@ it("puts a login one button away, and does not repeat a no", async () => {
   expect(window.showErrorMessage).toHaveBeenLastCalledWith("Why network.", "Details");
   await report(problem("conflict"));
   expect(window.showErrorMessage).toHaveBeenLastCalledWith(`Why conflict.\n${BUTTONS}`, "Details");
+  // What only the person can do is said with its commands
+  await report(problem("names_differ", " Then run `lynxp pull i1 --to t`."));
+  expect(window.showErrorMessage).toHaveBeenLastCalledWith("Why names_differ. Then run `lynxp pull i1 --to t`.", "Details");
   await report(problem("conflict", " Move it away."));
   expect(window.showErrorMessage).toHaveBeenLastCalledWith("Why conflict. Move it away.", "Details");
   await report(problem("filled"));

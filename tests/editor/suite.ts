@@ -254,6 +254,71 @@ if (PART === "main") {
     assert.equal(lynxp("status").clean, true);
   });
 
+  it("offers to take the server's files only when the client would do it", async () => {
+    const own = SKILL.replaceAll("tidy-notes", "stay");
+    // The name of a file is no option
+    const [place, mine] = [".agents/skills/stay", "how --replace works.md"];
+    const { id } = await server("item", { files: { "SKILL.md": own, [mine]: "1\n" } });
+    lynxp("pull", id, "--to", place);
+    await server("save", { id, files: { "SKILL.md": `${own}Two.\n` }, deleted: [mine] });
+    put(`${place}/${mine}`, "Mine\n");
+    const offered = async (answer?: string) => {
+      let choices: string[] = [];
+      await run("push", uri(`${place}/SKILL.md`), (dialog) => { choices = dialog.choices; return answer; });
+      return choices;
+    };
+    const [see, take, keep] = ["Compare", "Take the Server's Files", "Keep Mine"];
+    assert.deepEqual(await offered(), [see, keep]);
+    const version = (now: number) => {
+      const links = JSON.parse(get(".lynxprompt/items.json"));
+      links.items.find((i: { id: string }) => i.id === id).version = now;
+      put(".lynxprompt/items.json", JSON.stringify(links));
+    };
+    version(10);
+    assert.deepEqual(await offered(), [see, keep]);
+    // Without that file, it works, also from the server that went back
+    fs.rmSync(join(PROJECT, place, mine));
+    assert.deepEqual(await offered(take), [see, take, keep]);
+    assert.equal(get(`${place}/SKILL.md`), `${own}Two.\n`);
+    assert.equal(lynxp("status").clean, true);
+  });
+
+  it("says all that the person has to do when Keep Mine cannot tell two names apart", async () => {
+    const own = SKILL.replaceAll("tidy-notes", "names");
+    const place = ".agents/skills/names";
+    const { id } = await server("item", { files: { "SKILL.md": own, "log.md": "1\n", "mine.md": "1\n" } });
+    lynxp("pull", id, "--to", place);
+    await server("save", { id, files: { "Log.md": "2\n" }, deleted: ["log.md"] });
+    put(`${place}/mine.md`, "Mine\n");
+    const text = await run("push", uri(`${place}/SKILL.md`), says("Keep Mine"));
+    assert.match(text, /Error: .*--keep needs one spelling of every name.*names\/log\.md in the link, \S*names\/Log\.md on the server/);
+    assert.match(text, /move \S*skills\/names to a folder that no agent reads\. Then run `lynxp pull .*copy your changes back under the names of the server, and push\.$/m);
+    assert.deepEqual(shown.at(-1)!.choices, ["Details"]);
+    assert.deepEqual([get(`${place}/log.md`), get(`${place}/mine.md`)], ["1\n", "Mine\n"]);
+    // The way that the message names
+    fs.rmSync(join(PROJECT, place), { recursive: true });
+    lynxp("pull", id, "--to", place);
+    assert.equal(lynxp("status").clean, true);
+  });
+
+  it("says why Keep Mine cannot take one of two copies that version 4 linked", async () => {
+    const own = SKILL.replaceAll("tidy-notes", "four");
+    const { id } = await server("item", { files: { "SKILL.md": own } });
+    const places = [".agents/skills/four", ".claude/skills/four"];
+    for (const place of places) put(`${place}/SKILL.md`, `${own}Mine.\n`);
+    put(".lynxprompt/blueprints.yml", `version: "1"\nblueprints:\n${places.map((place) => `  - id: bp_${id}\n    file: ${place}/SKILL.md\n    checksum: "0000000000000000"\n`).join("")}`);
+    const text = await run("push", uri(`${places[0]}/SKILL.md`), says("Keep Mine"));
+    assert.match(text, /Error: four is here more than once, at \S*agents\/skills\/four, \S*claude\/skills\/four, and --keep takes a link of version 4 only when it is the one copy\. Nothing was changed\. Move \S*claude\/skills\/four to a folder that no agent reads, and run `lynxp pull /);
+    assert.doesNotMatch(text, /works only when every item is linked/);
+    // With one copy, the same button works
+    fs.rmSync(join(PROJECT, places[1]), { recursive: true });
+    assert.match(await run("push", uri(`${places[0]}/SKILL.md`), says("Keep Mine")), /Kept your changes to four/);
+    assert.equal(get(`${places[0]}/SKILL.md`), `${own}Mine.\n`);
+    for (const path of [places[0], ".lynxprompt/blueprints.yml"]) fs.rmSync(join(PROJECT, path), { recursive: true });
+    const links = JSON.parse(get(".lynxprompt/items.json"));
+    put(".lynxprompt/items.json", JSON.stringify({ ...links, items: links.items.filter((i: { id: string }) => i.id !== id) }));
+  });
+
   it("compares in the editor, with the server on the left", async () => {
     put(`${PLACE}/SKILL.md`, `${SKILL}Here.\n`);
     await run("compare", undefined);

@@ -129,8 +129,8 @@ async function doPull(context: Context, options: PullOptions, one: boolean): Pro
     if (!one || !(error instanceof Problem)) throw error;
     if (error.code === "no_place" && !options.to) return namePlace(context, options, error);
     if (error.code === "missing" && !options.replace) return getBack(context, options, error);
-    // One of several items, which an address or a read link can mean
-    if (options.keep && error.code === "usage") throw new Problem("usage", line`${KEEP} works only when every item is linked here, and one is not. Nothing was changed. ${BUTTONS}`);
+    // An address or a read link can mean several items. For something that is linked here, the client has its own reason
+    if (options.keep && error.code === "usage" && !(await linkOf(context, options))) throw new Problem("usage", line`${KEEP} works only when every item is linked here, and one is not. Nothing was changed. ${BUTTONS}`);
     const isSecond = options.replace || (options.keep && error.code !== "filled");
     if (isSecond || !(await wayOn(context, options, error))) throw error;
   }
@@ -155,7 +155,8 @@ async function linkOf(context: Context, { cwd, what = [] }: PullOptions): Promis
   const now = await status({ ...context, ui: nobody }, { cwd }).catch(() => undefined);
   const item = now?.items.find((i) => what.some((w) => i.targets.includes(w) || w.includes(i.id)));
   if (item) return { targets: item.targets, all: [item.id] };
-  const old = now?.old.find((o) => what.includes(o.file));
+  // Version 4 linked SKILL.md, and the person can mean the folder of the skill
+  const old = now?.old.find((o) => what.some((w) => o.file === w || o.file === `${w}/SKILL.md`));
   return old && { targets: [old.file], all: [old.file] };
 }
 const DIFFER = ["conflict", "old_link", "filled"];
@@ -169,11 +170,13 @@ const waysOn = (problems: Problem[]): Line[] => [
   ...(problems.some(({ code, line: why }) => [...DIFFER, "copies_differ"].includes(code) && why.includes("`lynxp ")) ? [BUTTONS] : []),
   ...(problems.some(({ code }) => code === "filled") ? [WITHOUT_VALUES] : []),
 ];
+/** Whether the client names a pull with this option. A name in the text or in quotes can hold the same letters. */
+const names = (why: Line, option: "--replace" | "--keep"): boolean => new RegExp(`\`lynxp pull (?:'[^']*'|[^\`'])* ${option}(?= |\`)`).test(why);
 /** Both sides changed. Only what the client names in its message can work, so nothing else gets a button. False when that is nothing. */
 async function wayOn(context: Context, options: PullOptions, { code, line: why }: Problem): Promise<boolean> {
   const isFilled = code === "filled";
-  const canTake = isFilled || why.includes("--replace");
-  const namesKeep = !isFilled && why.includes("--keep");
+  const canTake = isFilled || names(why, "--replace");
+  const namesKeep = !isFilled && names(why, "--keep");
   if (!DIFFER.includes(code) || !(canTake || namesKeep)) return false;
   log(why);
   const [see, take, keep] = ["Compare", TAKE, KEEP];
@@ -341,6 +344,8 @@ export async function compare(context: Context, about: unknown): Promise<void> {
 
 /** A new login is the way on: there is none, it has ended, or it may not do this. */
 const NEW_LOGIN = ["sign_in_required", "invalid_credential", "login_closed", "read_only", "out_of_scope"];
+/** Only the person can do what the client says about these, partly with lynxp. */
+const BY_HAND = ["usage", "names_differ"];
 /** What a command could not do. A login that is missing is one button away. */
 export async function report(error: unknown): Promise<void> {
   const problem = problemOf(error);
@@ -350,5 +355,5 @@ export async function report(error: unknown): Promise<void> {
   const text = [why, ...waysOn([problem])].join("\n") as Line;
   // A read link, or a token of the environment, stays as it is after a login
   const isLogin = NEW_LOGIN.includes(code) && (code !== "invalid_credential" || why.includes("lynxp login"));
-  if (await notify("Error", text, isLogin ? "Sign In" : undefined)) await vscode.commands.executeCommand("lynxprompt.signIn");
+  if (await notify("Error", text, isLogin ? "Sign In" : undefined, BY_HAND.includes(code))) await vscode.commands.executeCommand("lynxprompt.signIn");
 }
