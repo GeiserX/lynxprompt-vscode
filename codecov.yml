@@ -21,8 +21,3 @@ comment:
   require_changes: true
   require_base: false
   require_head: true
-
-ignore:
-  - "**/test/**"
-  - "**/tests/**"
-  - "**/*.test.ts"

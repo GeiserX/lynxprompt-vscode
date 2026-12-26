@@ -3,6 +3,7 @@
   "displayName": "LynxPrompt",
   "description": "Keep the files that steer coding agents on a LynxPrompt server: skills, AGENTS.md, agents and MCP configurations. Sign in, pull, push and compare.",
   "version": "5.0.0",
+  "private": true,
   "publisher": "lynxprompt",
   "license": "GPL-3.0-or-later",
   "icon": "media/icon.png",
@@ -181,7 +182,6 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "package": "vsce package",
-    "publish": "vsce publish",
     "test:editor": "node tests/editor/run.mjs"
   },
   "devDependencies": {
@@ -198,7 +198,6 @@
     "vitest": "^4.1.4"
   },
   "overrides": {
-    "@azure/msal-node": "^7.1.0",
     "minimatch": "^11.0.1"
   },
   "extensionKind": [

@@ -50,16 +50,6 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Sync engines.vscode with @types/vscode
-        run: |
-          TYPES_VER=$(node -p "require('./package.json').devDependencies['@types/vscode']")
-          CURRENT_ENGINE=$(node -p "require('./package.json').engines.vscode")
-          EXPECTED="^${TYPES_VER}"
-          if [ "$CURRENT_ENGINE" != "$EXPECTED" ]; then
-            node -e "const p=require('./package.json'); p.engines.vscode='^'+p.devDependencies['@types/vscode']; require('fs').writeFileSync('package.json', JSON.stringify(p, null, 2)+'\n')"
-            echo "Synced engines.vscode: $CURRENT_ENGINE → $EXPECTED"
-          fi
-
       # A version that has no tag yet was set by hand, for a minor or major release
       - name: Choose the version
         id: version

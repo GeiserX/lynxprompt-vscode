@@ -17,7 +17,7 @@ const must = (answer) => {
 };
 
 const can = {
-  about: () => ({ url: server.url, personal: people.me.personal }),
+  about: () => ({ url: server.url }),
   async approve({ id, code }) {
     const { session } = people.me;
     const { role, scope, expiresInDays } = must(await call(session, "GET", `/cli/logins/${id}`));
