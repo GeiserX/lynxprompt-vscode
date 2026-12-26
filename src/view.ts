@@ -53,6 +53,8 @@ export class Items implements vscode.TreeDataProvider<vscode.TreeItem> {
   view: vscode.TreeView<vscode.TreeItem> | undefined;
   /** For each open folder, the files that the view tells about. */
   private readonly places = new Map<string, string[]>();
+  /** For each open folder, why it shows nothing. */
+  private readonly errors = new Map<string, string>();
   private soon: NodeJS.Timeout | undefined;
   constructor(private readonly userAgent: string) {}
 
@@ -72,11 +74,15 @@ export class Items implements vscode.TreeDataProvider<vscode.TreeItem> {
   async getChildren(parent?: vscode.TreeItem): Promise<vscode.TreeItem[]> {
     const folders = openFolders();
     if (parent instanceof Folder) return this.rows(parent.path);
-    if (this.view) this.view.message = undefined;
+    this.errors.clear();
+    this.tell();
     if (folders.length === 1) return this.rows(folders[0].uri.fsPath);
     return folders.map((f) => new Folder(f.uri.fsPath, f.name));
   }
 
+  private tell(): void {
+    if (this.view) this.view.message = [...new Set(this.errors.values())].join("\n") || undefined;
+  }
   private async rows(path: string): Promise<Row[]> {
     const context: Context = { ui: nobody, settings: new Settings(), userAgent: this.userAgent };
     try {
@@ -88,10 +94,13 @@ export class Items implements vscode.TreeDataProvider<vscode.TreeItem> {
       // The title, because VS Code shows no description when a container has one view
       if (this.view) this.view.title = plain(line`${now.server.replace(/^https:\/\//, "")}${now.signedIn ? "" : ", not signed in"}`);
       await vscode.commands.executeCommand("setContext", "lynxprompt.signedIn", now.signedIn);
+      this.errors.delete(path);
       return [...now.items.map((item) => rowOf(folder, item)), ...now.old.map((old) => oldRowOf(folder, old))];
     } catch (error) {
-      if (this.view) this.view.message = plain(problemOf(error).line);
+      this.errors.set(path, plain(problemOf(error).line));
       return [];
+    } finally {
+      this.tell();
     }
   }
 }

@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { oldServer, tellFrom0 } from "../../src/before";
-import { commands, reset, settings, window } from "./vscode";
+import { commands, lines, reset, settings, window } from "./vscode";
 
 beforeEach(reset);
 
@@ -89,8 +89,10 @@ it("removes the old logins also when nobody closes the notice, and signs in when
 });
 
 it("drops the old links and names their files, so none of them can write", async () => {
-  const context = editorWith({}, { a: { localPath: "/p/AGENTS.md", blueprintId: "bp_1" }, b: { localPath: 7 }, c: null });
+  const context = editorWith({}, { a: { localPath: "/p/AGENTS.md", blueprintId: "bp_1", server: "https://a.example" }, b: { localPath: 7 }, c: null, d: { localPath: "/p/CLAUDE.md", blueprintId: "bp_2" }, e: { localPath: "/p/x.md" } });
   await tellFrom0(context);
+  // Before the notice, so its Details show them
+  expect(lines.slice(0, 2)).toEqual(["/p/AGENTS.md was linked to the item bp_1 at https://a.example.", "/p/CLAUDE.md was linked to the item bp_2."]);
   expect(said()).toContain("choose its item: /p/AGENTS.md");
   expect(context.workspaceState.get("lynxprompt.linkMappings")).toBe(undefined);
   await tellFrom0(context);

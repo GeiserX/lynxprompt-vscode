@@ -45,7 +45,7 @@ The links are in `.lynxprompt/items.json`. Commit that file to share them with y
 
 - Files of someone else can run on your machine. The extension lists them and asks before it writes the first one, and again for every new version.
 - It replaces a file that you changed only after a question that names the file.
-- When you and the server both changed an item, nothing is written or sent. You can compare, take the files of the server, or keep yours. If you keep yours, the extension still takes what only the server changed in a newer version.
+- When you and the server both changed an item, nothing is written or sent. You can compare or keep yours. You can also take the files of the server, unless it has deleted a file that you changed. If you keep yours, the extension still takes what only the server changed in a newer version.
 - It asks before it sends text that looks like a password or key.
 
 A message about files that were sent or written has a **Details** button. It opens the full list.

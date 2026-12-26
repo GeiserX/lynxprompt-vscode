@@ -37,15 +37,24 @@ let shown: Shown[] = [];
 /** What the person does with the next dialog that waits for an answer: the start of a choice, a text, or nothing. */
 let answers: ((dialog: Shown) => string | undefined | Promise<string | undefined>)[] = [];
 let opened: string[] = [];
+/** The first thing that went wrong in a dialog. The extension reports an error from there as its own, so a command does not fail by it. */
+let wrong: unknown;
 const says = (choice: string | undefined) => () => choice;
 
 function takeOver(): void {
   const window = vscode.window as any;
   const next = async (dialog: Shown) => {
     shown.push(dialog);
-    const answer = answers.shift();
-    if (!answer) throw new Error(`Nobody expected this dialog: ${JSON.stringify(dialog)}`);
-    return answer(dialog);
+    try {
+      const answer = answers.shift();
+      if (!answer) throw new Error(`Nobody expected this dialog: ${JSON.stringify(dialog)}`);
+      const given = await answer(dialog);
+      if (dialog.how === "pick" && given !== undefined && !dialog.choices.some((c) => c.startsWith(given))) throw new Error(`${given} is not in ${dialog.choices}`);
+      return given;
+    } catch (error) {
+      wrong ??= error;
+      throw error;
+    }
   };
   for (const kind of ["Information", "Warning", "Error"]) {
     window[`show${kind}Message`] = async (text: string, ...rest: any[]) => {
@@ -60,9 +69,7 @@ function takeOver(): void {
     const picks: any[] = await given;
     const labels = picks.map((p) => (typeof p === "string" ? p : p.label));
     const answer = await next({ how: "pick", text: options?.title ?? "", detail: "", choices: labels });
-    const at = answer === undefined ? -1 : labels.findIndex((l) => l.startsWith(answer));
-    if (answer !== undefined && at < 0) throw new Error(`${answer} is not in ${labels}`);
-    return at < 0 ? undefined : picks[at];
+    return answer === undefined ? undefined : picks[labels.findIndex((l) => l.startsWith(answer))];
   };
   window.showInputBox = (options: any) => next({ how: "input", text: options.title, detail: options.value ?? "", choices: [] });
   (vscode.env as any).openExternal = async (page: vscode.Uri) => { opened.push(page.toString(true)); return true; };
@@ -72,6 +79,7 @@ async function run(command: string, about: unknown, ...given: typeof answers): P
   await vscode.commands.executeCommand(`lynxprompt.${command}`, about);
   // Errors are shown after the command has ended
   await new Promise((done) => setTimeout(done, 50));
+  if (wrong) throw wrong;
   assert.equal(answers.length, 0, `${answers.length} dialogs did not come: ${JSON.stringify(shown, null, 1)}`);
   for (const { text } of shown.filter((s) => s.how !== "modal" && s.how !== "input")) assert.doesNotMatch(text, /\]\(|\$\(/);
   return shown.map((s) => `${s.how}: ${s.text}${s.detail && `\n${s.detail}`}`).join("\n");
@@ -331,6 +339,32 @@ if (PART === "main") {
     assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab!.label, "LynxPrompt: server ↔ here (2 files)");
     fs.rmSync(join(PROJECT, `${PLACE}/notes.md`));
     put(`${PLACE}/SKILL.md`, SKILL);
+  });
+
+  it("forgets the text of the server when nothing shows it any more", async () => {
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    // A name of its own, because the tests hold documents that they have opened themselves
+    const { id } = await server("item", { kind: "instructions", files: { "GEMINI.md": "There.\n" } });
+    lynxp("pull", id, "--to", "GEMINI.md");
+    put("GEMINI.md", "Here.\n");
+    await run("compare", undefined);
+    const ours = () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === "lynxprompt" && d.uri.path === "/GEMINI.md");
+    const { uri: address } = ours()!;
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    for (let i = 0; i < 100 && ours(); i++) await new Promise((done) => setTimeout(done, 100));
+    await assert.rejects(async () => vscode.workspace.openTextDocument(address), /no longer in memory/);
+    lynxp("pull", id, "--to", "GEMINI.md", "--replace");
+  });
+
+  it("names what it could not compare, and never calls that equal", async () => {
+    const links = get(".lynxprompt/items.json");
+    const { items, ...rest } = JSON.parse(links);
+    const one = items.find((i: { id: string }) => i.id === skill);
+    put(".lynxprompt/items.json", JSON.stringify({ ...rest, items: [...items, { ...one, id: skill.replace(/.$/, (c) => (c === "a" ? "b" : "a")), targets: [".agents/skills/notthere"] }] }));
+    const text = await run("compare", undefined);
+    put(".lynxprompt/items.json", links);
+    assert.match(text, /Warning: Not everything could be compared\.\n\.agents\/skills\/notthere: the server does not show this item to you\./);
+    assert.doesNotMatch(text, /No differences/);
   });
 
   it("asks the server again after a save of a linked file, once for several, and never for other files", async () => {

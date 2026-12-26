@@ -51,6 +51,21 @@ it("says why it shows nothing, and forgets that at the next look", async () => {
   expect(items.view!.message).toBe(undefined);
 });
 
+it("forgets why a folder showed nothing when that folder loads, and keeps what is wrong with another one", async () => {
+  workspace.workspaceFolders = [folder("a"), folder("b")];
+  const [a, b] = await rows();
+  for (const [one, why] of [[a, line`Broken a.`], [b, line`Broken b.`]] as const) {
+    vi.mocked(status).mockRejectedValue(new Problem("tracking", why));
+    await items.getChildren(one);
+  }
+  expect(items.view!.message).toBe("Broken a.\nBroken b.");
+  answer([]);
+  await items.getChildren(b);
+  expect(items.view!.message).toBe("Broken a.");
+  await items.getChildren(a);
+  expect(items.view!.message).toBe(undefined);
+});
+
 it("has a line per folder when there are more, and leaves out what is not on a disk", async () => {
   workspace.workspaceFolders = [folder("a"), folder("b"), { name: "web", uri: new Uri("vscode-vfs", "/web") }];
   answer([item()]);

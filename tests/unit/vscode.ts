@@ -14,6 +14,7 @@ export class Uri {
 export class TreeItem { constructor(readonly label: string, readonly collapsibleState = 0) {} }
 export class ThemeIcon { constructor(readonly id: string) {} }
 export class TabInputText { constructor(readonly uri: Uri) {} }
+export class TabInputTextDiff { constructor(readonly original: Uri, readonly modified: Uri) {} }
 export class EventEmitter { listeners: (() => void)[] = []; event = (l: () => void) => { this.listeners.push(l); }; fire() { this.listeners.forEach((l) => l()); } }
 export enum TreeItemCollapsibleState { None, Collapsed, Expanded }
 export enum QuickPickItemKind { Separator = -1, Default = 0 }
@@ -28,19 +29,20 @@ export const window = {
   createOutputChannel: () => channel,
   createTreeView: vi.fn(() => ({ visible: true })),
   withProgress: vi.fn((_: unknown, work: any) => work({ report: vi.fn() }, { onCancellationRequested: (l: () => void) => { cancel.now = l; } })),
-  tabGroups: { all: [] as { tabs: { input: unknown }[] }[], close: nothing() },
+  tabGroups: { all: [] as { tabs: { label: string; input: unknown }[] }[], close: nothing() },
 };
 export const registered = new Map<string, (...args: any[]) => any>();
 export const commands = { executeCommand: nothing(), registerCommand: vi.fn((name: string, work: any) => { registered.set(name, work); }) };
 export const settings: Record<string, { globalValue?: unknown; workspaceValue?: unknown }> = {};
 export const saves: ((document: { uri: Uri }) => void)[] = [];
+export const closes: ((document: { uri: Uri }) => void)[] = [];
 export const folderChanges: (() => void)[] = [];
 export const workspace = {
   workspaceFolders: undefined as { name: string; uri: Uri }[] | undefined,
   textDocuments: [] as { isDirty: boolean; uri: Uri; save: () => Promise<boolean> }[],
   getConfiguration: () => ({ inspect: (name: string) => settings[name] }),
   getWorkspaceFolder: (uri: Uri) => workspace.workspaceFolders?.find((f) => uri.path.startsWith(f.uri.path)),
-  registerTextDocumentContentProvider: vi.fn(), onDidSaveTextDocument: (l: (document: { uri: Uri }) => void) => { saves.push(l); }, onDidChangeWorkspaceFolders: (l: () => void) => { folderChanges.push(l); },
+  registerTextDocumentContentProvider: vi.fn(), onDidCloseTextDocument: (l: (document: { uri: Uri }) => void) => { closes.push(l); }, onDidSaveTextDocument: (l: (document: { uri: Uri }) => void) => { saves.push(l); }, onDidChangeWorkspaceFolders: (l: () => void) => { folderChanges.push(l); },
 };
 export const env = { clipboard: { writeText: nothing() }, openExternal: vi.fn(async () => true) };
 

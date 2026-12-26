@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { line, listed, type Line } from "lynxprompt/client";
-import { notify } from "./ui";
+import { log, notify } from "./ui";
 
 // What 0.x kept in the editor: a login per server, links, and four settings.
 // Version 5 uses none of it. The person hears once what became of it.
@@ -40,7 +40,10 @@ export async function tellFrom0(context: vscode.ExtensionContext): Promise<void>
     clear.push(...keys.map((key) => () => secrets.delete(key)));
   }
 
-  const links = Object.values(workspaceState.get<Record<string, { localPath?: unknown }>>(LINKS) ?? {}).map((link) => link?.localPath).filter((path) => typeof path === "string");
+  const old = Object.values(workspaceState.get<Record<string, { localPath?: unknown; blueprintId?: unknown; server?: unknown }>>(LINKS) ?? {}).filter((link) => typeof link?.localPath === "string");
+  const links = old.map((link) => link.localPath as string);
+  // Only the log has room for it. After this start nothing else knows which item a file had
+  for (const { localPath, blueprintId, server } of old) if (typeof blueprintId === "string") log(line`${localPath as string} was linked to the item ${blueprintId}${typeof server === "string" ? line` at ${server}` : ""}.`);
   if (links.length) say.push(line`Links of the old version are not used any more, because they do not say which version a file came from. To link a file again, push it and choose its item: ${listed(links)}.`);
   clear.push(() => workspaceState.update(LINKS, undefined));
 

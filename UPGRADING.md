@@ -8,8 +8,8 @@ What to do:
 
 1. Update your server to version 5.
 2. Run **LynxPrompt: Sign In** once. The extension now shares its login with `lynxp`. If you used `lynxp` 4 on this machine, its login still works.
-3. Revoke the old login at `https://<your server>/settings`. The extension removes it from VS Code, but it still counts on the server until you revoke it. The extension names the servers that it knows. A login from before 0.1.93 does not say its server.
-4. Link your files again. Run **LynxPrompt: Push**, choose the file, and choose its item below **The next version of**. The old links did not say which version a file came from, so they are not used. The extension names their files once.
+3. Revoke the old login on the page `/settings` of your server, for example `https://lynxprompt.com/settings`. The extension removes it from VS Code, but it still counts on the server until you revoke it. The extension names the servers that it knows. A login from before 0.1.93 does not say its server.
+4. Link your files again. Run **LynxPrompt: Push**, choose the file, and choose its item below **The next version of**. The old links did not say which version a file came from, so they are not used. The extension names their files once. Its **Details** button also shows the server and the item of each link. Copy that list if you want to link the files later.
 
 What changed:
 

@@ -1,7 +1,7 @@
 import { line, Problem, visible } from "lynxprompt/client";
 import { beforeEach, expect, it } from "vitest";
-import { agrees, documentOf, documentProvider, nobody, notify, plain, problemOf, reasons, say, Talk } from "../../src/ui";
-import { channel, lines, reset, TabInputText, window } from "./vscode";
+import { agrees, documentOf, documentProvider, nobody, notify, onClosed, plain, problemOf, reasons, say, Talk } from "../../src/ui";
+import { channel, lines, reset, TabInputText, TabInputTextDiff, Uri, window } from "./vscode";
 
 beforeEach(reset);
 
@@ -22,9 +22,9 @@ it("takes only a click on yes for a yes", async () => {
 });
 
 it.each([["many lines", Array.from({ length: 16 }, (_, i) => line`file-${i}`)], ["long lines", [line`${"x".repeat(1600)}`]]])("shows %s in an editor that scrolls", async (_, about) => {
-  const other = { input: new TabInputText(documentOf("other", "1", "") as any) };
+  const other = { label: "", input: new TabInputText(documentOf("other", "1", "") as any) };
   let mine: any;
-  window.showTextDocument.mockImplementation(async (uri: any) => { mine = { input: new TabInputText(uri) }; window.tabGroups.all = [{ tabs: [other, mine] }]; });
+  window.showTextDocument.mockImplementation(async (uri: any) => { mine = { label: "", input: new TabInputText(uri) }; window.tabGroups.all = [{ tabs: [other, mine] }]; });
   expect(await agrees(line`Go?`, about)).toBe(false);
   expect(documentProvider.provideTextDocumentContent(mine.input.uri, null as any)).toContain(about.at(-1));
   expect(window.showWarningMessage).not.toHaveBeenCalled();
@@ -35,6 +35,26 @@ it.each([["many lines", Array.from({ length: 16 }, (_, i) => line`file-${i}`)], 
 
 it("never shows an empty text for one that it no longer has", () => {
   expect(() => documentProvider.provideTextDocumentContent(documentOf("a", "k", "x").toString().replace("k", "z") as any, null as any)).toThrow("Run the command again");
+});
+
+it("forgets a document that is closed, but not one that an open tab can load again", () => {
+  const has = (uri: any) => { try { return documentProvider.provideTextDocumentContent(uri, null as any) === "text"; } catch { return false; } };
+  const [one, left, right, many] = ["one", "left", "right", "many"].map((key) => documentOf("a.md", key, "text") as any);
+  const tab = (input: unknown, label = "a.md") => ({ label, input });
+  window.tabGroups.all = [{ tabs: [tab(new TabInputText(Uri.file("/p/a.md"))), tab(new TabInputTextDiff(left, right)), tab(undefined, "Settings")] }];
+  for (const uri of [one, left, right]) onClosed(uri);
+  expect([one, left, right, many].map(has)).toEqual([false, true, true, true]);
+  // Nobody can say what a window of many diffs shows
+  window.tabGroups.all = [{ tabs: [tab(undefined, "LynxPrompt: server ↔ here (2 files)")] }];
+  onClosed(many);
+  expect(has(many)).toBe(true);
+  // What was kept goes with a later close, but not when it is in use again
+  documentOf("a.md", "right", "text");
+  window.tabGroups.all = [];
+  onClosed(Uri.file("/p/a.md") as any);
+  expect(has(many)).toBe(true);
+  onClosed(one);
+  expect([one, left, right, many].map(has)).toEqual([false, false, true, false]);
 });
 
 it("puts what was told above the next question, once", async () => {

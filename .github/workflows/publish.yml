@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       openvsx_version:
-        description: 'Publish this existing release (e.g. 0.1.71) to Open VSX only. Leave empty for a normal bump and publish.'
+        description: 'Publish this existing release (e.g. 0.1.71) to Open VSX only. Leave empty to publish what is on main, or to finish its release.'
         required: false
         default: ''
 
@@ -55,11 +55,12 @@ jobs:
         run: |
           CURRENT=$(node -p "require('./package.json').version")
           REFS=$(git ls-remote --refs --tags origin 'v*')
-          CHOSEN=$(scripts/next-version.sh "$CURRENT" "$GITHUB_SHA" "$GITHUB_EVENT_NAME" <<< "$REFS")
+          CHOSEN=$(scripts/next-version.sh "$CURRENT" "$GITHUB_SHA" <<< "$REFS")
           echo "$CHOSEN" | tee -a "$GITHUB_OUTPUT"
 
-      # Commit BEFORE publish, so main always has the version that goes out. If
-      # publish fails before the tag, the next run takes the same version again.
+      # The order: commit, package, tag, GitHub Release, stores. A store cannot take
+      # a version back. So before one gets it, the tag keeps the version from other
+      # source, and the release keeps the file for a re-run.
       # A version set by hand is on main already: nothing to commit or to pull.
       - name: Commit version bump
         run: |
@@ -89,15 +90,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
 
-      - name: Package VSIX
-        run: npx @vscode/vsce package --no-git-tag-version -o "lynxprompt-${{ steps.version.outputs.version }}.vsix"
-
-      # The file that the GitHub Release and Open VSX get too. A re-run skips a
-      # version that the Marketplace already has.
-      - name: Publish to VS Code Marketplace
-        run: npx @vscode/vsce publish --packagePath "lynxprompt-${{ steps.version.outputs.version }}.vsix" --skip-duplicate -p "$VSCE_PAT"
+      # A store may have the file of the first run, so a re-run never makes another one.
+      # A failed lookup stops the run, because it does not say that there is none.
+      - name: Look for the file of an earlier run
+        id: file
+        run: |
+          FILES=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .assets[].name')
+          if grep -qxF "$VSIX" <<< "$FILES"; then
+            gh release download "v$VERSION" --pattern "$VSIX"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
         env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          VSIX: lynxprompt-${{ steps.version.outputs.version }}.vsix
+
+      # npm ci again: the commit of the release can have other dependencies than the
+      # one that started this run
+      - name: Package VSIX
+        if: steps.file.outputs.found != 'true'
+        run: |
+          npm ci
+          npx @vscode/vsce package --no-git-tag-version -o "lynxprompt-${{ steps.version.outputs.version }}.vsix"
 
       - name: Tag and push
         run: |
@@ -117,7 +131,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - name: Create GitHub Release
-        continue-on-error: true
+        if: steps.file.outputs.found != 'true'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: v${{ steps.version.outputs.version }}
@@ -133,9 +147,14 @@ jobs:
           files: lynxprompt-${{ steps.version.outputs.version }}.vsix
           generate_release_notes: true
 
-      # Last, so a failed Open VSX publish turns the run red without skipping
-      # the tag and the GitHub Release above. The script skips a version that
-      # Open VSX already has.
+      # A re-run skips a version that the Marketplace already has.
+      - name: Publish to VS Code Marketplace
+        run: npx @vscode/vsce publish --packagePath "lynxprompt-${{ steps.version.outputs.version }}.vsix" --skip-duplicate -p "$VSCE_PAT"
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+
+      # Last, so a failed Open VSX publish skips nothing above. The script skips a
+      # version that Open VSX already has.
       - name: Publish to Open VSX Registry
         run: scripts/publish-openvsx.sh "lynxprompt-${{ steps.version.outputs.version }}.vsix"
         env:

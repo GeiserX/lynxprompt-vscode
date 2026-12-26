@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { Settings, type Context } from "lynxprompt/client";
 import { tellFrom0 } from "./before";
 import { compare, pullSome, pushSome, report, signIn, signOut } from "./commands";
-import { documentProvider, SCHEME, Talk } from "./ui";
+import { documentProvider, onClosed, SCHEME, Talk } from "./ui";
 import { Items } from "./view";
 
 // VS Code starts this extension only in a folder that the person trusts, as
@@ -35,6 +35,7 @@ export function activate(context: vscode.ExtensionContext): void {
     view,
     items,
     vscode.workspace.registerTextDocumentContentProvider(SCHEME, documentProvider),
+    vscode.workspace.onDidCloseTextDocument(({ uri }) => onClosed(uri)),
     command("signIn", "Sign In", signIn),
     command("signOut", "Sign Out", signOut),
     command("pull", "Pull", pullSome),

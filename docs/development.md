@@ -46,9 +46,11 @@ The editor opens a window. On Linux, `xvfb-run -a npm run test:editor` keeps it 
 
 ## Release
 
-A push to `main` publishes the version in `package.json` when it has no tag yet. When it has one, the workflow raises the last number first. `scripts/next-version.sh` makes that choice. For a new minor or major version, set the version in `package.json` and `package-lock.json`, and add its entry to `CHANGELOG.md`.
+A push to `main` publishes the version in `package.json` when it has no tag yet. When another commit has that tag, the workflow raises the last number first. `scripts/next-version.sh` makes that choice. For a new minor or major version, set the version in `package.json` and `package-lock.json`, and add its entry to `CHANGELOG.md`.
 
-When a release fails, run the failed workflow again. It goes on with the same version, and each store skips a version that it already has. When only Open VSX failed, you can also start the workflow by hand with that version in `openvsx_version`.
+The workflow makes the tag and the GitHub Release before a store gets the file. So no store ever has a version whose source could still change.
+
+When a release fails, run the failed workflow again. It goes on with the same version and with the file of the GitHub Release, and each store skips a version that it already has. A start by hand on `main` does the same when the last commit there has the tag. It makes no new version of source that is already released. If you push a new commit before that, it gets the next version, and the failed one stays incomplete. When only Open VSX failed, you can also start the workflow by hand with that version in `openvsx_version`.
 
 ## Contributing
 

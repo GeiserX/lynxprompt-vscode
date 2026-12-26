@@ -5,7 +5,7 @@ import {
   type Checked, type Context, type Line, type Pulled, type PullOptions, type Pushed, type PushOptions,
 } from "lynxprompt/client";
 import { oldServer } from "./before";
-import { agrees, documentOf, log, nobody, notify, plain, problemOf, reasons, say } from "./ui";
+import { agrees, documentOf, log, nobody, notify, plain, problemOf, reasons, say, WINDOW_OF_DIFFS } from "./ui";
 import { isAt, openFolders, Row, TRACKING } from "./view";
 
 // Sign in, pull, push and compare. The shared client decides, checks and asks.
@@ -49,7 +49,9 @@ async function open(page: string, code: string): Promise<boolean> {
   const choice = await vscode.window.showInformationMessage(`Your code is ${code}`, { modal: true, detail: plain(line`Type it on the page that opens in your browser:\n${page}`) }, copy, "Open Page");
   if (!choice) return false;
   if (choice === copy) await vscode.env.clipboard.writeText(code);
-  // The browser of the person, also when this runs on another machine
+  // The browser of the person, also when this runs on another machine. The answer
+  // counts for nothing: it is false also for a person who copies the address in the
+  // dialog of VS Code, to open it elsewhere. The progress has a button to stop
   await vscode.env.openExternal(vscode.Uri.parse(page, true));
   return true;
 }
@@ -98,8 +100,10 @@ async function saved(cwd: string): Promise<boolean> {
 /** The place that the person means. With copies that differ, only the person knows which one. */
 async function placeOf(row: Row): Promise<string | undefined> {
   if (row.item?.local !== "copies differ") return row.place;
-  return vscode.window.showQuickPick(row.item.targets.map((t) => plain(visible(t))), { title: "The copies differ. Which one do you mean?" })
-    .then((picked) => row.item!.targets.find((t) => plain(visible(t)) === picked));
+  const labels = row.item.targets.map((t) => plain(visible(t)));
+  // Two places can look the same as text
+  const picks = row.item.targets.map((target, i) => ({ target, label: labels[i], description: labels.filter((l) => l === labels[i]).length > 1 ? `place ${i + 1} in ${TRACKING}` : undefined }));
+  return (await vscode.window.showQuickPick(picks, { title: "The copies differ. Which one do you mean?" }))?.target;
 }
 
 // ---- pull
@@ -153,7 +157,8 @@ async function getBack(context: Context, options: PullOptions, { line: why }: Pr
 /** What is linked here for the thing that the person named. Undefined also when nobody can say it now, for example without a connection. */
 async function linkOf(context: Context, { cwd, what = [] }: PullOptions): Promise<{ targets: string[]; all: string[] } | undefined> {
   const now = await status({ ...context, ui: nobody }, { cwd }).catch(() => undefined);
-  const item = now?.items.find((i) => what.some((w) => i.targets.includes(w) || w.includes(i.id)));
+  // An address holds the id. A place can hold the id of another item, so places count first
+  const item = now?.items.find((i) => what.some((w) => i.targets.includes(w))) ?? now?.items.find((i) => what.some((w) => w.includes(i.id)));
   if (item) return { targets: item.targets, all: [item.id] };
   // Version 4 linked SKILL.md, and the person can mean the folder of the skill
   const old = now?.old.find((o) => what.some((w) => o.file === w || o.file === `${w}/SKILL.md`));
@@ -304,16 +309,22 @@ const textOf = (data: Uint8Array): string | null => {
   }
 };
 
+const WINDOW = `${WINDOW_OF_DIFFS} server ↔ here`;
 /** The server on the left, the file here on the right. */
-async function showDiff(context: Context, { cwd, what }: { cwd: string; what?: string[] }): Promise<void> {
+async function showDiff(context: Context, { cwd, what }: { cwd: string; what?: string[] }, isAgain = false): Promise<void> {
   const found = await diff(context, { cwd, what });
   const session = await openSession(context);
   const pairs: { title: Line; left: vscode.Uri; right: vscode.Uri }[] = [];
   const hidden: Line[] = [];
   try {
-    for (const { id, target, files, kind, unavailable } of found) {
+    for (const { id, target, files, kind, version, unavailable } of found) {
       if (unavailable) continue;
       const { item, files: there } = await session.api.version(id);
+      // The list of files is about another version than their text now
+      if (item.version !== version) {
+        if (isAgain) throw new Problem("changed_meanwhile", line`${target} got new versions on the server during the comparison. Run the command again.`);
+        return await showDiff(context, { cwd, what }, true);
+      }
       for (const { path, state } of files) {
         const place = kind === "skill" ? `${target}/${path}` : target;
         const old = there.find((f) => f.path === path);
@@ -331,9 +342,12 @@ async function showDiff(context: Context, { cwd, what }: { cwd: string; what?: s
     session.api.connection.close();
   }
   if (pairs.length === 1) await vscode.commands.executeCommand("vscode.diff", pairs[0].left, pairs[0].right, plain(pairs[0].title));
-  if (pairs.length > 1) await vscode.commands.executeCommand("vscode.changes", "LynxPrompt: server ↔ here", pairs.map(({ left, right }) => [right, left, right]));
+  if (pairs.length > 1) await vscode.commands.executeCommand("vscode.changes", WINDOW, pairs.map(({ left, right }) => [right, left, right]));
+  // The client has told which ones, and why
+  const isPart = found.some((f) => f.unavailable);
+  if (isPart) hidden.push(line`Not everything could be compared.`);
   if (!pairs.length && !hidden.length) hidden.push(line`No differences.`);
-  if (hidden.length) say(context, hidden.join(" ") as Line);
+  if (hidden.length) say(context, hidden.join(" ") as Line, !isPart);
 }
 
 export async function compare(context: Context, about: unknown): Promise<void> {

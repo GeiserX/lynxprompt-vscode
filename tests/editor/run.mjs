@@ -59,9 +59,9 @@ function editor(part, paths, more) {
   const env = { ...clean, HOME: join(data, "home"), USERPROFILE: join(data, "home"), LYNXPROMPT_CONFIG_DIR: join(data, "config"), PART: part, CONTROL: server.control, LOGS: join(data, "logs"), PROJECT: project, LYNXP: join(extension, "node_modules/lynxprompt/dist/index.js") };
   // One part takes 20 seconds. An editor that waits for a person would wait for ever
   const child = spawn(program, args, { stdio: "inherit", env, timeout: 90_000, killSignal: "SIGKILL" });
-  return new Promise((done) => child.once("exit", done));
+  return new Promise((done, fail) => child.once("exit", (code, signal) => (code === 0 ? done() : fail(new Error(`the editor ended with ${signal ?? code}`)))));
 }
-const inEditor = (part, path, more) => editor(part, [path], [`--extensionTestsPath=${join(path, ".editor-tests.cjs")}`, ...more]).then((code) => { if (code !== 0) throw new Error(`the editor ended with ${code}`); });
+const inEditor = (part, path, more) => editor(part, [path], [`--extensionTestsPath=${join(path, ".editor-tests.cjs")}`, ...more]);
 const TRUST = "--disable-workspace-trust";
 
 function small(id, name, version, main) {
@@ -89,7 +89,7 @@ const parts = {
   /** From 0.x to this version. With tests the editor keeps nothing on the disk, so this starts it as a person does. */
   async upgrade() {
     await editor("upgrade", [small("before", manifest.name, "0.1.93", thenQuit(`await secrets.store("lynxprompt.token:${url}", "old-token");
-      await workspaceState.update("lynxprompt.linkMappings", { a: { localPath: "OLD.md", blueprintId: "bp_1" } });`))], [TRUST]);
+      await workspaceState.update("lynxprompt.linkMappings", { a: { localPath: "OLD.md", blueprintId: "bp_1", server: "${url}" } });`))], [TRUST]);
     const logged = () => fs.readdirSync(join(data, "logs"), { recursive: true }).filter((f) => f.endsWith("-LynxPrompt.log")).map((f) => fs.readFileSync(join(data, "logs", f), "utf8")).join("");
     // Waits for the text in the log. The second start finds it there already, and has 5 seconds to say it again
     const start = () => editor("upgrade", [extension, small("driver", "driver", "1.0.0", thenQuit(`await vscode.extensions.getExtension("lynxprompt.lynxprompt").activate();
@@ -99,7 +99,7 @@ const parts = {
     await start();
     await start();
     const all = logged();
-    for (const text of ["Sign in once again", `${url}/settings`, "choose its item: OLD.md", "The settings of the old version have no effect"]) {
+    for (const text of ["Sign in once again", `${url}/settings`, `OLD.md was linked to the item bp_1 at ${url}`, "choose its item: OLD.md", "The settings of the old version have no effect"]) {
       const times = all.split(text).length - 1;
       if (times !== 1) throw new Error(`Said ${times} times and not once: ${text}\n${all}`);
     }

@@ -56,7 +56,24 @@ export const documentProvider: vscode.TextDocumentContentProvider = {
 export function documentOf(path: string, key: string, text: string): vscode.Uri {
   const uri = vscode.Uri.from({ scheme: SCHEME, path: `/${path}`, query: key });
   documents.set(uri.toString(), text);
+  closed.delete(uri.toString());
   return uri;
+}
+/** How the label of our window with many diffs starts. The API does not say which documents such a tab shows. */
+export const WINDOW_OF_DIFFS = "LynxPrompt:";
+/** Documents that VS Code has closed, and that a tab still needed then. */
+const closed = new Set<string>();
+/** Forgets the text of a closed document. A tab can load it again, so what an open one needs stays until a later close. */
+export function onClosed(uri: vscode.Uri): void {
+  if (uri.scheme !== SCHEME) return;
+  closed.add(uri.toString());
+  const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs);
+  if (tabs.some(({ label }) => label.startsWith(WINDOW_OF_DIFFS))) return;
+  const needed = new Set(tabs.flatMap(({ input }) => (input instanceof vscode.TabInputText ? [input.uri] : input instanceof vscode.TabInputTextDiff ? [input.original, input.modified] : [])).map(String));
+  for (const one of closed) if (!needed.has(one)) {
+    closed.delete(one);
+    documents.delete(one);
+  }
 }
 
 // ---- questions

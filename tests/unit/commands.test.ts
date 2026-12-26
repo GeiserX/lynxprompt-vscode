@@ -75,6 +75,21 @@ describe("sign in", () => {
     expect(env.clipboard.writeText).toHaveBeenCalledWith("ABCD-EFGH");
   });
 
+  it("goes on when VS Code did not open the page, because the person may have copied its address there", async () => {
+    vi.mocked(login).mockImplementation(async (_, options) => {
+      options!.show!("page", "code");
+      await vi.waitFor(() => expect(env.openExternal).toHaveBeenCalled());
+      await new Promise((done) => setTimeout(done));
+      expect(options!.signal!.aborted).toBe(false);
+      return done;
+    });
+    env.openExternal.mockResolvedValueOnce(false);
+    types(at);
+    window.showInformationMessage.mockResolvedValueOnce("Open Page");
+    await signIn(context);
+    expect(text()).toContain("Signed in");
+  });
+
   it("says what a login may do that the person made smaller in the browser", async () => {
     vi.mocked(login).mockResolvedValue({ ...done, role: "read", collectionId: "c1" });
     types(at);
@@ -369,6 +384,22 @@ describe("pull", () => {
     await pullSome(context, differ);
     expect(vi.mocked(pull).mock.lastCall![1].what).toEqual(["$(u)"]);
   });
+
+  it("tells copies apart whose places look the same", async () => {
+    vi.mocked(pull).mockResolvedValue(pulled());
+    window.showQuickPick.mockImplementationOnce(async (given: any) => given[2]);
+    await pullSome(context, row({ local: "copies differ", targets: ["t", "$ (u)", "$(u)"] }));
+    expect(window.showQuickPick.mock.lastCall![0]).toMatchObject([{ label: "t", description: undefined }, { label: "$ (u)", description: "place 2 in .lynxprompt/items.json" }, { label: "$ (u)", description: "place 3 in .lynxprompt/items.json" }]);
+    expect(vi.mocked(pull).mock.lastCall![1].what).toEqual(["$(u)"]);
+  });
+
+  it("finds a link by its place first, also when the place holds the id of another item", async () => {
+    vi.mocked(status).mockResolvedValue({ items: [{ id: "i1", targets: ["other"] }, { id: "i2", targets: ["skills/i1", "copy"] }], old: [] } as any);
+    vi.mocked(pull).mockRejectedValueOnce(problem("missing")).mockResolvedValueOnce(pulled());
+    clicks("Get Them Back");
+    await pullSome(context, new Row("/p", line`tidy`, null, "skills/i1"));
+    expect(vi.mocked(pull).mock.lastCall![1].what).toEqual(["i2"]);
+  });
 });
 
 describe("push", () => {
@@ -430,7 +461,7 @@ describe("push", () => {
 
 describe("compare", () => {
   const files = [{ path: "SKILL.md", data: Buffer.from("there") }, { path: "old.md", data: Buffer.from("old") }, { path: "a.png", data: Buffer.from([0xff, 0]) }, { path: "z", data: Buffer.from("a\0") }];
-  const item = (paths: Record<string, string>, more: object = {}) => ({ id: "i1", kind: "skill", target: "s", files: Object.entries(paths).map(([path, state]) => ({ path, state })), ...more }) as any;
+  const item = (paths: Record<string, string>, more: object = {}) => ({ id: "i1", kind: "skill", target: "s", version: 3, files: Object.entries(paths).map(([path, state]) => ({ path, state })), ...more }) as any;
   beforeEach(() => { api.version.mockResolvedValue({ item: { version: 3 }, files }); });
 
   it("opens one file as a diff, with the server on the left", async () => {
@@ -461,6 +492,28 @@ describe("compare", () => {
     vi.mocked(diff).mockResolvedValue([]);
     await compare(context, row(null));
     expect(vi.mocked(diff).mock.lastCall![1].what).toEqual(["t"]);
+  });
+
+  it("compares again when the server got a new version meanwhile, and never mixes two", async () => {
+    vi.mocked(diff).mockResolvedValueOnce([item({ "SKILL.md": "changed" }, { version: 2 })]).mockResolvedValueOnce([item({ "SKILL.md": "changed", "old.md": "only on the server" })]);
+    await compare(context, undefined);
+    expect(commands.executeCommand).toHaveBeenCalledOnce();
+    expect(commands.executeCommand.mock.lastCall![2]).toHaveLength(2);
+    commands.executeCommand.mockClear();
+    vi.mocked(diff).mockResolvedValue([item({ "SKILL.md": "changed" }, { version: 2 })]);
+    await expect(compare(context, undefined)).rejects.toThrow("s got new versions on the server during the comparison. Run the command again.");
+    expect(commands.executeCommand).not.toHaveBeenCalled();
+  });
+
+  it("never says that nothing differs when something could not be compared", async () => {
+    vi.mocked(diff).mockResolvedValue([item({}, { unavailable: true, version: null })]);
+    await compare(context, undefined);
+    expect(window.showWarningMessage.mock.lastCall![0]).toBe("Not everything could be compared.");
+    vi.mocked(diff).mockResolvedValue([item({ "SKILL.md": "changed" }), item({}, { unavailable: true, version: null })]);
+    window.showWarningMessage.mockClear();
+    await compare(context, undefined);
+    expect(window.showWarningMessage.mock.lastCall![0]).toBe("Not everything could be compared.");
+    expect(text()).not.toContain("No differences.");
   });
 
   it("says that nothing differs", async () => {
