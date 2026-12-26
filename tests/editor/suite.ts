@@ -103,7 +103,7 @@ if (PART === "main") {
   });
 
   it("ends a login that the person cancels", async () => {
-    await run("signIn", undefined, says(url), says(undefined));
+    assert.match(await run("signIn", undefined, says(url), says(undefined)), /Warning: Stopped\. Nothing was changed on this machine\./);
     assert.equal(fs.existsSync(join(LYNXPROMPT_CONFIG_DIR, "logins.json")) && Object.keys(JSON.parse(fs.readFileSync(join(LYNXPROMPT_CONFIG_DIR, "logins.json"), "utf8")).logins).length > 0, false);
     assert.deepEqual(opened, []);
   });

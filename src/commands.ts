@@ -37,8 +37,10 @@ export async function signIn(context: Context): Promise<void> {
       },
     });
   }).then((found) => found, (error) => {
-    if (stop.signal.aborted && error instanceof Problem && error.code === "stopped") return null;
-    throw error;
+    if (!stop.signal.aborted || !(error instanceof Problem) || error.code !== "stopped") throw error;
+    // The person knows about the stop, but not that a login may still count on the server
+    say(context, error.line, false);
+    return null;
   });
   if (done) say(context, line`Signed in at ${done.server}. This machine may ${done.role === "read" ? "read" : "read and write"} ${done.collectionId ? "one collection" : "all collections"} until ${done.expiresAt.slice(0, 10)}.`);
 }

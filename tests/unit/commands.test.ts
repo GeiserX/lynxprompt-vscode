@@ -79,7 +79,7 @@ describe("sign in", () => {
     expect(text()).toContain("This machine may read one collection until 2027-01-05.");
   });
 
-  it.each(["the dialog", "the progress"])("stops when the person cancels %s", async (where) => {
+  it.each(["the dialog", "the progress"])("stops when the person cancels %s, and says what the client says about it", async (where) => {
     vi.mocked(login).mockImplementation((_, options) => new Promise((_done, fail) => {
       options!.signal!.addEventListener("abort", () => fail(problem("stopped")));
       if (where === "the dialog") options!.show!("page", "code");
@@ -89,6 +89,7 @@ describe("sign in", () => {
     await signIn(context);
     expect(env.openExternal).not.toHaveBeenCalled();
     expect(text()).not.toContain("Signed in");
+    expect(window.showWarningMessage.mock.lastCall![0]).toBe("Why stopped.");
   });
 
   it("does not hide another failure", async () => {
