@@ -6,7 +6,7 @@
 </p>
 
 ```bash
-npm install
+npm ci
 npm run watch        # build again after each change
 npm run lint
 npm run typecheck
@@ -14,7 +14,9 @@ npm test             # unit tests, with a stand-in for VS Code
 npm run package      # make the .vsix
 ```
 
-Press `F5` in VS Code to start a window with the extension.
+Until version 5 of `lynxprompt` is on npm, build the client from a checkout of LynxPrompt and install it here after each `npm ci`. The step **Install the client** in `.github/workflows/ci.yml` has the commands, and `LYNXPROMPT_REF` there is the commit.
+
+To start a window with the extension, run `code --extensionDevelopmentPath="$PWD"` after a build.
 
 ## What belongs here
 
@@ -33,7 +35,7 @@ The client of `lynxp`, imported as `lynxprompt/client`, makes every request and 
 `npm run test:editor` starts a real editor and a real LynxPrompt server. Only the dialogs are answered by the tests. It needs a checkout of LynxPrompt and a PostgreSQL that the tests may use:
 
 ```bash
-(cd ../LynxPrompt && npm ci && npx prisma generate --config=prisma/prisma.config.ts)
+(cd ../LynxPrompt && npx --yes npm@11 ci && npx prisma generate --config=prisma/prisma.config.ts)
 npm run build
 export LYNXPROMPT_SERVER=../LynxPrompt
 export MIGRATE_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
@@ -44,7 +46,9 @@ The editor opens a window. On Linux, `xvfb-run -a npm run test:editor` keeps it 
 
 ## Release
 
-A push to `main` publishes the version in `package.json` when it has no tag yet. When it has one, the workflow raises the last number first. For a new minor or major version, set the version in `package.json` and `package-lock.json`, and add its entry to `CHANGELOG.md`.
+A push to `main` publishes the version in `package.json` when it has no tag yet. When it has one, the workflow raises the last number first. `scripts/next-version.sh` makes that choice. For a new minor or major version, set the version in `package.json` and `package-lock.json`, and add its entry to `CHANGELOG.md`.
+
+When a release fails, run the failed workflow again. It goes on with the same version, and each store skips a version that it already has. When only Open VSX failed, you can also start the workflow by hand with that version in `openvsx_version`.
 
 ## Contributing
 

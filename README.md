@@ -23,8 +23,8 @@ It needs VS Code 1.125 or newer and a LynxPrompt server of version 5. If you use
 
 ## Start
 
-1. Install the extension from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=LynxPrompt.lynxprompt), or run `ext install LynxPrompt.lynxprompt` in Quick Open (`Ctrl+P`).
-2. Run **LynxPrompt: Sign In**. Enter the address of your server, and type the code on the page that opens.
+1. Install the extension from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=LynxPrompt.lynxprompt) or from [Open VSX](https://open-vsx.org/extension/lynxprompt/lynxprompt). You can also run `ext install LynxPrompt.lynxprompt` in Quick Open (`Ctrl+P`, or `Cmd+P` on a Mac).
+2. Run **LynxPrompt: Sign In**. Enter the address of your server, and type the code on the page that opens. On that page you can also choose read-only access or one collection.
 3. Run **LynxPrompt: Push** to save a file or skill, or **LynxPrompt: Pull** to bring one here.
 
 ## Commands
@@ -37,7 +37,7 @@ It needs VS Code 1.125 or newer and a LynxPrompt server of version 5. If you use
 | Push | Saves changed files as a new version, or sends something new |
 | Compare with the Server | Opens the diff editor, with the server on the left |
 
-The LynxPrompt view lists what is linked in your folder and how it stands. Each line has buttons to compare, pull and push. You can also push `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `SKILL.md` from their menu in the Explorer.
+The LynxPrompt view lists what is linked in your folder and how it stands. Each line has buttons to compare, pull and push, unless the server no longer shows the item. You can also push `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `SKILL.md` from their menu in the Explorer.
 
 The links are in `.lynxprompt/items.json`. Commit that file to share them with your team. It holds no token.
 
@@ -62,7 +62,7 @@ The extension does not start in a folder that you have not trusted, or in a virt
 
 - Fill in `[[NAME]]` values
 - Work with the files of the agents in your home folder
-- Sign in for reading only, or for one collection
+- Check files without a login or a network, for example in a CI job
 - Serve your library to an agent over MCP
 
 ## More
@@ -70,7 +70,8 @@ The extension does not start in a folder that you have not trusted, or in a virt
 - [Upgrading from 0.1](https://github.com/GeiserX/lynxprompt-vscode/blob/main/UPGRADING.md)
 - [Changelog](https://github.com/GeiserX/lynxprompt-vscode/blob/main/CHANGELOG.md)
 - [Development](https://github.com/GeiserX/lynxprompt-vscode/blob/main/docs/development.md)
-- The same library in a [GitHub Action](https://github.com/GeiserX/lynxprompt-action) and as an [MCP server](https://github.com/GeiserX/lynxprompt-mcp)
+- A [GitHub Action](https://github.com/GeiserX/lynxprompt-action) that checks these files in a repository
+- An [MCP server](https://github.com/GeiserX/lynxprompt-mcp) that gives your library to an agent
 
 ## Useful tools & discounts
 
