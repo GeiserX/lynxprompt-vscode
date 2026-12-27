@@ -26,6 +26,8 @@ const types = (...texts: (string | undefined)[]) => { for (const text of texts) 
 const clicks = (...buttons: (string | undefined)[]) => { for (const button of buttons) window.showWarningMessage.mockResolvedValueOnce(button); };
 const text = () => [window.showInformationMessage, window.showWarningMessage, window.showErrorMessage].flatMap((w) => w.mock.calls.map(([t, o]) => `${t} ${o?.detail ?? ""}`)).join("\n");
 const row = (more: object | null = {}) => new Row("/p", line`tidy`, more && ({ id: "i1", targets: ["t"], local: "unchanged", ...more } as any), "t");
+/** What is linked by now, for a row that is about these places. */
+const links = (...targets: string[]) => vi.mocked(status).mockResolvedValue({ items: targets.length ? [{ id: "i1", targets }] : [], old: [] } as any);
 const file = (path = "/p/AGENTS.md") => Uri.file(path) as any;
 
 beforeEach(() => {
@@ -377,6 +379,7 @@ describe("pull", () => {
   it("asks which copy is meant when they differ", async () => {
     vi.mocked(pull).mockResolvedValue(pulled());
     const differ = row({ local: "copies differ", targets: ["t", "$(u)"] });
+    links("t", "$(u)");
     await pullSome(context, differ);
     await pushSome(context, differ);
     expect(pull).not.toHaveBeenCalled();
@@ -388,6 +391,7 @@ describe("pull", () => {
   it("tells copies apart whose places look the same", async () => {
     vi.mocked(pull).mockResolvedValue(pulled());
     window.showQuickPick.mockImplementationOnce(async (given: any) => given[2]);
+    links("t", "$ (u)", "$(u)");
     await pullSome(context, row({ local: "copies differ", targets: ["t", "$ (u)", "$(u)"] }));
     expect(window.showQuickPick.mock.lastCall![0]).toMatchObject([{ label: "t", description: undefined }, { label: "$ (u)", description: "place 2 in .lynxprompt/items.json" }, { label: "$ (u)", description: "place 3 in .lynxprompt/items.json" }]);
     expect(vi.mocked(pull).mock.lastCall![1].what).toEqual(["$(u)"]);
@@ -397,7 +401,7 @@ describe("pull", () => {
     vi.mocked(status).mockResolvedValue({ items: [{ id: "i1", targets: ["other"] }, { id: "i2", targets: ["skills/i1", "copy"] }], old: [] } as any);
     vi.mocked(pull).mockRejectedValueOnce(problem("missing")).mockResolvedValueOnce(pulled());
     clicks("Get Them Back");
-    await pullSome(context, new Row("/p", line`tidy`, null, "skills/i1"));
+    await pullSome(context, new Row("/p", line`tidy`, { id: "i2", targets: ["skills/i1", "copy"] } as any, "skills/i1"));
     expect(vi.mocked(pull).mock.lastCall![1].what).toEqual(["i2"]);
   });
 });
@@ -406,7 +410,7 @@ describe("push", () => {
   const found = (target: string) => ({ target, kind: "instructions", problems: [], notes: [] }) as any;
   beforeEach(() => {
     vi.mocked(push).mockResolvedValue({ pushed: [], refused: [] });
-    vi.mocked(status).mockResolvedValue({ items: [{ targets: ["AGENTS.md"] }], old: [{ file: "a/SKILL.md" }] } as any);
+    vi.mocked(status).mockResolvedValue({ items: [{ targets: ["AGENTS.md"] }, { id: "i1", targets: ["t"] }], old: [{ file: "a/SKILL.md" }] } as any);
     vi.mocked(check).mockReturnValue([found("AGENTS.md"), found("CLAUDE.md")]);
   });
 
@@ -459,6 +463,25 @@ describe("push", () => {
   });
 });
 
+describe("a row that is older than the links", () => {
+  const other = { id: "i2", targets: ["t"] };
+  it.each([
+    ["another item at its place", row(), [other]],
+    ["nothing at its place", row(), []],
+    ["an item where version 4 had a link", row(null), [other]],
+  ])("does nothing with %s", async (_, old, items) => {
+    vi.mocked(status).mockResolvedValue({ items, old: [] } as any);
+    for (const start of [pullSome, pushSome, compare]) await expect(start(context, old)).rejects.toThrow("The link of t changed after the view was made. Nothing was done.");
+    for (const call of [pull, push, diff]) expect(call).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when one of its copies belongs to another item", async () => {
+    vi.mocked(status).mockResolvedValue({ items: [{ id: "i1", targets: ["t"] }, { id: "i2", targets: ["u"] }], old: [] } as any);
+    await expect(compare(context, row({ targets: ["t", "u"] }))).rejects.toThrow("The link of u changed");
+    expect(diff).not.toHaveBeenCalled();
+  });
+});
+
 describe("compare", () => {
   const files = [{ path: "SKILL.md", data: Buffer.from("there") }, { path: "old.md", data: Buffer.from("old") }, { path: "a.png", data: Buffer.from([0xff, 0]) }, { path: "z", data: Buffer.from("a\0") }];
   const item = (paths: Record<string, string>, more: object = {}) => ({ id: "i1", kind: "skill", target: "s", version: 3, files: Object.entries(paths).map(([path, state]) => ({ path, state })), ...more }) as any;
@@ -485,11 +508,13 @@ describe("compare", () => {
 
   it("looks at every copy of a line, so copies that differ never end in no differences", async () => {
     vi.mocked(diff).mockImplementation(async (_, { what }) => (what!.includes("b") ? [item({ "SKILL.md": "changed" }, { target: "b" })] : []));
+    links("a", "b");
     await compare(context, row({ local: "copies differ", targets: ["a", "b"] }));
     expect(text()).not.toContain("No differences.");
     expect(commands.executeCommand.mock.lastCall![2].path).toBe("/p/b/SKILL.md");
     // A link of version 4 has one place
     vi.mocked(diff).mockResolvedValue([]);
+    links();
     await compare(context, row(null));
     expect(vi.mocked(diff).mock.lastCall![1].what).toEqual(["t"]);
   });

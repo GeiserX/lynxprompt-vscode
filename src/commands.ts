@@ -106,6 +106,14 @@ async function placeOf(row: Row): Promise<string | undefined> {
   return (await vscode.window.showQuickPick(picks, { title: "The copies differ. Which one do you mean?" }))?.target;
 }
 
+/** A row can be older than the links, because lynxp changes them too. Then its place may stand for another item. */
+async function stillLinked(context: Context, row: Row, places: string[]): Promise<string[]> {
+  const { items } = await status(context, { cwd: row.folder });
+  const moved = places.find((place) => items.find((i) => i.targets.includes(place))?.id !== row.item?.id);
+  if (moved !== undefined) throw new Problem("changed_meanwhile", line`The link of ${moved} changed after the view was made. Nothing was done. The view is new now, so look at it and try again.`);
+  return places;
+}
+
 // ---- pull
 
 const nameOf = ({ name, targets, version }: Pick<Pulled, "name" | "targets" | "version">): Line => line`${name ?? targets[0]} (version ${version})`;
@@ -208,7 +216,7 @@ export async function pullSome(context: Context, about: unknown): Promise<void> 
   if (!cwd || !(await saved(cwd))) return;
   if (about instanceof Row) {
     const place = await placeOf(about);
-    if (place) await doPull(context, { cwd, what: [place] }, true);
+    if (place) await doPull(context, { cwd, what: await stillLinked(context, about, [place]) }, true);
     return;
   }
   const session = await openSession(context);
@@ -284,7 +292,7 @@ export async function pushSome(context: Context, about: unknown): Promise<void> 
   if (!cwd || !(await saved(cwd))) return;
   if (about instanceof Row) {
     const place = await placeOf(about);
-    if (place) await doPush(context, { cwd, what: [place] });
+    if (place) await doPush(context, { cwd, what: await stillLinked(context, about, [place]) });
     return;
   }
   const { items, old } = await status(context, { cwd });
@@ -353,7 +361,7 @@ async function showDiff(context: Context, { cwd, what }: { cwd: string; what?: s
 export async function compare(context: Context, about: unknown): Promise<void> {
   const cwd = await folderOf(about);
   if (!cwd || !(await saved(cwd))) return;
-  await showDiff(context, { cwd, ...(about instanceof Row && { what: about.item?.targets ?? [about.place] }) });
+  await showDiff(context, { cwd, ...(about instanceof Row && { what: await stillLinked(context, about, about.item?.targets ?? [about.place]) }) });
 }
 
 /** A new login is the way on: there is none, it has ended, or it may not do this. */

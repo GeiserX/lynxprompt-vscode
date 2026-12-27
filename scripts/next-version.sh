@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Chooses the version of a release.
-# Usage: git ls-remote --refs --tags origin 'v*' | scripts/next-version.sh <version in package.json> <commit>
+# Usage: git ls-remote --tags origin 'v*' | scripts/next-version.sh <version in package.json> <commit>
 # Prints two lines for $GITHUB_OUTPUT: the version to publish, and the one before it.
 set -euo pipefail
 
 CURRENT="$1" COMMIT="$2"
 REFS=$(cat)
-TAGS=$(awk '{ sub(/.*refs\/tags\/v/, ""); print }' <<< "$REFS" | sort -V)
+TAGS=$(awk '{ sub(/.*refs\/tags\/v/, ""); sub(/\^\{\}$/, ""); print }' <<< "$REFS" | sort -Vu)
 [ -n "$TAGS" ] || { echo "No tags found" >&2; exit 1; }
-TAGGED=$(awk -v ref="refs/tags/v$CURRENT" '$2 == ref { print $1 }' <<< "$REFS")
+# An annotated tag has two lines, and the one with ^{} names its commit
+TAGGED=$(awk -v ref="refs/tags/v$CURRENT" '$2 == ref && !found { found = $1 } $2 == ref "^{}" { found = $1 } END { print found }' <<< "$REFS")
 
 NEW=$CURRENT
 # No store has a version without a tag. A tag on this very commit is its own

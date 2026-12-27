@@ -23,7 +23,8 @@ concurrency:
 
 jobs:
   publish:
-    if: "!contains(github.event.head_commit.message, '[skip ci]') && !inputs.openvsx_version"
+    # A start by hand can name any branch, and only main goes to the stores
+    if: "github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[skip ci]') && !inputs.openvsx_version"
     runs-on: ubuntu-latest
 
     steps:
@@ -54,7 +55,7 @@ jobs:
         id: version
         run: |
           CURRENT=$(node -p "require('./package.json').version")
-          REFS=$(git ls-remote --refs --tags origin 'v*')
+          REFS=$(git ls-remote --tags origin 'v*')
           CHOSEN=$(scripts/next-version.sh "$CURRENT" "$GITHUB_SHA" <<< "$REFS")
           echo "$CHOSEN" | tee -a "$GITHUB_OUTPUT"
 
@@ -163,7 +164,7 @@ jobs:
   # Manual: push an already released version to Open VSX, using the exact VSIX
   # attached to its GitHub Release.
   openvsx:
-    if: github.event_name == 'workflow_dispatch' && inputs.openvsx_version != ''
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.openvsx_version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read

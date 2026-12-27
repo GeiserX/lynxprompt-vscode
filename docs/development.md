@@ -48,7 +48,7 @@ A push to `main` publishes the version in `package.json` when it has no tag yet.
 
 The workflow makes the tag and the GitHub Release before a store gets the file. So no store ever has a version whose source could still change.
 
-When a release fails, run the failed workflow again. It goes on with the same version and with the file of the GitHub Release, and each store skips a version that it already has. A start by hand on `main` does the same when the last commit there has the tag. It makes no new version of source that is already released. If you push a new commit before that, it gets the next version, and the failed one stays incomplete. When only Open VSX failed, you can also start the workflow by hand with that version in `openvsx_version`.
+When a release fails, run the failed workflow again. It goes on with the same version and with the file of the GitHub Release, and each store skips a version that it already has. The workflow runs only on `main`. A start by hand there does the same when the last commit there has the tag. It makes no new version of source that is already released. If you push a new commit before that, the result depends on the tag. Without a tag for the failed version, the new commit takes that version. With one, it gets the next version, and the failed one stays incomplete. When only Open VSX failed, you can also start the workflow by hand with that version in `openvsx_version`.
 
 ## Contributing
 
