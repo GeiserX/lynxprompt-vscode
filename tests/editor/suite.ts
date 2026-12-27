@@ -363,7 +363,7 @@ if (PART === "main") {
     put(".lynxprompt/items.json", JSON.stringify({ ...rest, items: [...items, { ...one, id: skill.replace(/.$/, (c) => (c === "a" ? "b" : "a")), targets: [".agents/skills/notthere"] }] }));
     const text = await run("compare", undefined);
     put(".lynxprompt/items.json", links);
-    assert.match(text, /Warning: Not everything could be compared\.\n\.agents\/skills\/notthere: the server does not show this item to you\./);
+    assert.match(text, /Warning: Not everything could be compared\.\n\S+ does not show \.agents\/skills\/notthere to you\./);
     assert.doesNotMatch(text, /No differences/);
   });
 
