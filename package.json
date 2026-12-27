@@ -2,7 +2,7 @@
   "name": "lynxprompt",
   "displayName": "LynxPrompt",
   "description": "Keep the files that steer coding agents on a LynxPrompt server: skills, AGENTS.md, agents and MCP configurations. Sign in, pull, push and compare.",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "private": true,
   "publisher": "lynxprompt",
   "license": "GPL-3.0-or-later",
