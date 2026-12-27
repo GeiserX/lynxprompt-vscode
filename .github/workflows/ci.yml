@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 env:
-  # The version of LynxPrompt whose client is built in, and whose server the tests in the editor use
-  LYNXPROMPT_REF: b6c24ca3b9cf17ef51b9b0440b5d2ab0bb1a40a3
+  # The version of LynxPrompt whose server the tests in the editor use
+  LYNXPROMPT_REF: 3dc24811c2da1046a783ab03d926c71a5bf06f66 # v5.0.0
 
 jobs:
   test:
@@ -41,16 +41,9 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             .lynxprompt-server/package-lock.json
-            .lynxprompt-server/cli/package-lock.json
 
       - name: Install dependencies
         run: npm ci
-
-      # Until lynxprompt 5 is on npm. Then it is a dependency like the others
-      - name: Install the client
-        run: |
-          (cd .lynxprompt-server/cli && npm ci && npm run build && npm pack --pack-destination "$RUNNER_TEMP")
-          npm install --no-save "$RUNNER_TEMP"/lynxprompt-*.tgz
 
       - name: Lint
         run: npm run lint

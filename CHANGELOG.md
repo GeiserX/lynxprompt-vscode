@@ -2,7 +2,7 @@
 
 All notable changes to the LynxPrompt VS Code extension will be documented in this file.
 
-## [5.0.0]
+## [5.0.0] - 2026-12-27
 
 A new extension for LynxPrompt 5. [Upgrading](https://github.com/GeiserX/lynxprompt-vscode/blob/main/UPGRADING.md) lists what to do.
 

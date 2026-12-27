@@ -14,8 +14,6 @@ npm test             # unit tests, with a stand-in for VS Code
 npm run package      # make the .vsix
 ```
 
-Until version 5 of `lynxprompt` is on npm, build the client from a checkout of LynxPrompt and install it here after each `npm ci`. The step **Install the client** in `.github/workflows/ci.yml` has the commands, and `LYNXPROMPT_REF` there is the commit.
-
 To start a window with the extension, run `code --extensionDevelopmentPath="$PWD"` after a build.
 
 ## What belongs here
