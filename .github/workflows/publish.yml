@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       openvsx_version:
-        description: 'Publish this existing release (e.g. 0.1.71) to Open VSX only. Leave empty for a normal bump and publish.'
+        description: 'Publish this existing release (e.g. 0.1.71) to Open VSX only. Leave empty to publish what is on main, or to finish its release.'
         required: false
         default: ''
 
@@ -23,7 +23,8 @@ concurrency:
 
 jobs:
   publish:
-    if: "!contains(github.event.head_commit.message, '[skip ci]') && !inputs.openvsx_version"
+    # A start by hand can name any branch, and only main goes to the stores
+    if: "github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[skip ci]') && !inputs.openvsx_version"
     runs-on: ubuntu-latest
 
     steps:
@@ -50,67 +51,68 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Sync engines.vscode with @types/vscode
-        run: |
-          TYPES_VER=$(node -p "require('./package.json').devDependencies['@types/vscode']")
-          CURRENT_ENGINE=$(node -p "require('./package.json').engines.vscode")
-          EXPECTED="^${TYPES_VER}"
-          if [ "$CURRENT_ENGINE" != "$EXPECTED" ]; then
-            node -e "const p=require('./package.json'); p.engines.vscode='^'+p.devDependencies['@types/vscode']; require('fs').writeFileSync('package.json', JSON.stringify(p, null, 2)+'\n')"
-            echo "Synced engines.vscode: $CURRENT_ENGINE → $EXPECTED"
-          fi
-
-      - name: Bump patch version
+      - name: Choose the version
         id: version
         run: |
           CURRENT=$(node -p "require('./package.json').version")
-          NEW=$(npx semver "$CURRENT" -i patch)
-          npm version "$NEW" --no-git-tag-version
-          echo "version=$NEW" >> "$GITHUB_OUTPUT"
-          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
-          echo "Bumped $CURRENT → $NEW"
+          REFS=$(git ls-remote --tags origin 'v*')
+          CHOSEN=$(scripts/next-version.sh "$CURRENT" "$GITHUB_SHA" <<< "$REFS")
+          echo "$CHOSEN" | tee -a "$GITHUB_OUTPUT"
 
-      # Commit BEFORE publish so the repo always advances.
-      # If publish fails later, the next push bumps to a new version
-      # instead of retrying the same one in an infinite loop.
+      # The order: commit, package, tag, GitHub Release, stores. A store cannot take
+      # a version back. So before one gets it, the tag keeps the version from other
+      # source, and the release keeps the file for a re-run.
+      # A version set by hand is on main already: nothing to commit or to pull.
       - name: Commit version bump
         run: |
+          # A re-run: go on with the commit that has the tag, also when main moved on
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            git fetch --depth 1 origin "refs/tags/v$VERSION"
+            git -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+            exit 0
+          else
+            status=$?
+            # 2 means the tag is missing; anything else is a failed lookup.
+            [ "$status" -eq 2 ] || { echo "git ls-remote failed ($status)" >&2; exit "$status"; }
+          fi
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          git add package.json package-lock.json
+          if git diff --staged --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json
-          git diff --staged --quiet || git -c core.hooksPath=/dev/null commit -m "chore: bump version to ${{ steps.version.outputs.version }} [skip ci]"
+          git -c core.hooksPath=/dev/null commit -m "chore: bump version to $VERSION [skip ci]"
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c core.hooksPath=/dev/null -c http.https://github.com/.extraheader="$AUTH" pull --rebase origin main
+          # Another release came first when main has another version by now
+          FOUND=$(node -p "require('./package.json').version")
+          [ "$FOUND" = "$VERSION" ] || { echo "main has version $FOUND, not $VERSION" >&2; exit 1; }
           git -c core.hooksPath=/dev/null -c http.https://github.com/.extraheader="$AUTH" push origin main
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
 
-      - name: Package VSIX
-        run: npx @vscode/vsce package --no-git-tag-version -o "lynxprompt-${{ steps.version.outputs.version }}.vsix"
-
-      # Idempotency guard: if this version is already on the Marketplace (e.g. a
-      # re-run, a manual dispatch, or a race that slipped past concurrency), skip
-      # the publish instead of failing the whole job on "already exists".
-      - name: Check if version already published
-        id: published
+      # A store may have the file of the first run, so a re-run never makes another one.
+      # A failed lookup stops the run, because it does not say that there is none.
+      - name: Look for the file of an earlier run
+        id: file
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          LATEST=$(npx -y @vscode/vsce show LynxPrompt.lynxprompt --json 2>/dev/null \
-            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).versions?.[0]?.version||'')}catch{console.log('')}})" || echo "")
-          echo "Marketplace latest: '${LATEST}', publishing: '${VERSION}'"
-          if npx -y @vscode/vsce show LynxPrompt.lynxprompt --json 2>/dev/null \
-            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const vs=(JSON.parse(s).versions||[]).map(v=>v.version);process.exit(vs.includes(process.argv[1])?0:1)}catch{process.exit(1)}})" "$VERSION"; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Version $VERSION already on Marketplace — skipping publish."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+          FILES=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .assets[].name')
+          if grep -qxF "$VSIX" <<< "$FILES"; then
+            gh release download "v$VERSION" --pattern "$VSIX"
+            echo "found=true" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Publish to VS Code Marketplace
-        if: steps.published.outputs.exists != 'true'
-        run: npx @vscode/vsce publish --no-git-tag-version -p "$VSCE_PAT"
         env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          VSIX: lynxprompt-${{ steps.version.outputs.version }}.vsix
+
+      # npm ci again: the commit of the release can have other dependencies than the
+      # one that started this run
+      - name: Package VSIX
+        if: steps.file.outputs.found != 'true'
+        run: |
+          npm ci
+          npx @vscode/vsce package --no-git-tag-version -o "lynxprompt-${{ steps.version.outputs.version }}.vsix"
 
       - name: Tag and push
         run: |
@@ -130,7 +132,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - name: Create GitHub Release
-        continue-on-error: true
+        if: steps.file.outputs.found != 'true'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: v${{ steps.version.outputs.version }}
@@ -140,14 +142,20 @@ jobs:
 
             **Install:** [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=LynxPrompt.lynxprompt) · `ext install LynxPrompt.lynxprompt`
 
-            **Full changelog:** [`v${{ steps.version.outputs.current }}...v${{ steps.version.outputs.version }}`](https://github.com/GeiserX/lynxprompt-vscode/compare/v${{ steps.version.outputs.current }}...v${{ steps.version.outputs.version }})
+            **What changed:** [CHANGELOG.md](https://github.com/GeiserX/lynxprompt-vscode/blob/v${{ steps.version.outputs.version }}/CHANGELOG.md) · [UPGRADING.md](https://github.com/GeiserX/lynxprompt-vscode/blob/v${{ steps.version.outputs.version }}/UPGRADING.md) for a new major version
+
+            **Full changelog:** [`v${{ steps.version.outputs.previous }}...v${{ steps.version.outputs.version }}`](https://github.com/GeiserX/lynxprompt-vscode/compare/v${{ steps.version.outputs.previous }}...v${{ steps.version.outputs.version }})
           files: lynxprompt-${{ steps.version.outputs.version }}.vsix
           generate_release_notes: true
 
-      # Last, so a failed Open VSX publish turns the run red without skipping
-      # the tag and the GitHub Release above. Not gated on the Marketplace
-      # check: a re-run must still reach Open VSX, and the script skips a
-      # version Open VSX already has.
+      # A re-run skips a version that the Marketplace already has.
+      - name: Publish to VS Code Marketplace
+        run: npx @vscode/vsce publish --packagePath "lynxprompt-${{ steps.version.outputs.version }}.vsix" --skip-duplicate -p "$VSCE_PAT"
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+
+      # Last, so a failed Open VSX publish skips nothing above. The script skips a
+      # version that Open VSX already has.
       - name: Publish to Open VSX Registry
         run: scripts/publish-openvsx.sh "lynxprompt-${{ steps.version.outputs.version }}.vsix"
         env:
@@ -156,7 +164,7 @@ jobs:
   # Manual: push an already released version to Open VSX, using the exact VSIX
   # attached to its GitHub Release.
   openvsx:
-    if: github.event_name == 'workflow_dispatch' && inputs.openvsx_version != ''
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.openvsx_version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read

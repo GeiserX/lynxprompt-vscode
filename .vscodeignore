@@ -2,6 +2,7 @@
 # added to the repo never reach the published VSIX
 **
 !dist/extension.js
+!dist/yaml.LICENSE
 !media/**
 !package.json
 !README.md

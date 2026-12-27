@@ -14,7 +14,7 @@ I will respond within **48 hours** and work with you to understand and address t
 
 ### What to Include
 
-- Type of issue (e.g., XSS, SQL injection, authentication bypass)
+- Type of issue (e.g., a file written without a question, a leaked token, text of a server that VS Code runs as a command)
 - Full paths of affected source files
 - Step-by-step instructions to reproduce
 - Proof-of-concept or exploit code (if possible)
@@ -33,4 +33,4 @@ Only the latest version receives security updates. Please always use the most re
 
 ## Contact
 
-For security questions that aren't vulnerabilities, open a regular issue or reach out via the repository's Discussions tab.
+For security questions that aren't vulnerabilities, open a regular issue.
