@@ -195,7 +195,7 @@
     "eslint": "^10.17.0",
     "lynxprompt": "5.0.0",
     "typescript": "^5.3.3",
-    "typescript-eslint": "^8.76.0",
+    "typescript-eslint": "^8.77.0",
     "vitest": "^4.1.4"
   },
   "overrides": {
